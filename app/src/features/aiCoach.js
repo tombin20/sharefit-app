@@ -178,13 +178,13 @@ export function renderAiCoachHomeCard(data, uid) {
   const m = computeTrainingMetrics(data, uid);
   return `<div class="ai-home-card" id="open-ai-coach">
     <div class="ai-home-top">
-      <div class="ai-pill">Gợi ý hôm nay · ${m.zone.label}</div>
-      <span class="ai-score" style="color:${m.zone.color}">${m.readiness}%</span>
+      <div class="ai-pill">🧠 AI COACH · ${m.zone.badge}</div>
+      <span class="ai-score" style="color:${m.zone.color}">${m.readiness}% Sẵn sàng</span>
     </div>
     <div class="ai-home-title">${m.mission.title}</div>
     <div class="ai-home-foot">
       <span>Thể lực <b>${Math.round(m.ctl)}</b> · Mệt mỏi <b>${Math.round(m.atl)}</b> · Phong độ <b style="color:${m.zone.color}">${m.tsb >= 0 ? '+' : ''}${Math.round(m.tsb)}</b></span>
-      <span style="color:var(--blue);font-weight:700">Chi tiết ›</span>
+      <span style="color:var(--blue);font-weight:800">Phân tích ›</span>
     </div>
   </div>`;
 }

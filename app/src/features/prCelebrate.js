@@ -119,10 +119,10 @@ export function renderTrophyCaseHtml(data, uid, stats, esc) {
   return `<div class="sf-card trophy-card">
     <div class="sf-row" style="justify-content:space-between;margin-bottom:10px">
       <div>
-        <b style="font-size:15px">Kỷ lục cá nhân</b>
-        <div class="t-muted t-xs">Thành tích tốt nhất mọi thời đại</div>
+        <div class="ai-pill" style="margin-bottom:4px">🏆 HALL OF FAME</div>
+        <b style="font-size:15px">Phòng Kỷ Lục Cá Nhân</b>
       </div>
-      <button class="btn-soft" id="btn-share-pr-poster" style="padding:7px 11px;font-size:11.5px">Chia sẻ ảnh</button>
+      <button class="btn-soft" id="btn-share-pr-poster" style="padding:7px 11px;font-size:11.5px">📸 Khoe PR</button>
     </div>
     <div class="trophy-grid">
       <div class="trophy-item ${tr.longestWalk ? 'clickable' : ''}" ${tr.longestWalk ? `data-open-walk="${tr.longestWalk.id}"` : ''}>

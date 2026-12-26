@@ -376,10 +376,10 @@ export function renderWalkScreenHtml(snap) {
         <div id="wk-actions">
           ${
             isIdle
-              ? `<button class="start-btn" id="wk-start">Bắt đầu đi bộ</button>`
+              ? `<button class="start-btn" id="wk-start">START WORKOUT</button>`
               : `<div class="walk-ctrl-row">
-                   <button class="pause-btn" id="wk-pause">${isPaused ? 'Tiếp tục' : 'Tạm dừng'}</button>
-                   <button class="stop-btn" id="wk-finish">Kết thúc</button>
+                   <button class="pause-btn" id="wk-pause">${isPaused ? 'RESUME' : 'PAUSE'}</button>
+                   <button class="stop-btn" id="wk-finish">FINISH</button>
                  </div>`
           }
         </div>
@@ -729,10 +729,10 @@ export async function mountLiveWalkMap(ctx) {
       if (actWrap) {
         actWrap.innerHTML =
           s.status === 'idle'
-            ? `<button class="start-btn" id="wk-start">Bắt đầu đi bộ</button>`
+            ? `<button class="start-btn" id="wk-start">START WORKOUT</button>`
             : `<div class="walk-ctrl-row">
-                 <button class="pause-btn" id="wk-pause">${isP ? 'Tiếp tục' : 'Tạm dừng'}</button>
-                 <button class="stop-btn" id="wk-finish">Kết thúc</button>
+                 <button class="pause-btn" id="wk-pause">${isP ? 'RESUME' : 'PAUSE'}</button>
+                 <button class="stop-btn" id="wk-finish">FINISH</button>
                </div>`;
         bindWalkActionButtons(ctx);
       }
