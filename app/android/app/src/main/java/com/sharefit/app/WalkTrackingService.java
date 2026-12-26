@@ -684,7 +684,7 @@ public class WalkTrackingService extends Service implements LocationListener, Se
 
     private void handleRawLocation(Location raw) {
         float acc = raw.hasAccuracy() ? raw.getAccuracy() : 25f;
-        if (acc > 22f) return;
+        if (acc > 65f) return;
 
         long now = raw.getTime() > 0 ? raw.getTime() : System.currentTimeMillis();
         float spdMs = raw.hasSpeed() ? raw.getSpeed() : 0f;
@@ -701,7 +701,7 @@ public class WalkTrackingService extends Service implements LocationListener, Se
             smoothLoc.setLatitude(lat);
             smoothLoc.setLongitude(lng);
 
-            if (trackingActive && !trackingPaused) {
+            if (trackingActive && !trackingPaused && acc <= 28f) {
                 if (raw.hasAltitude()) {
                     double alt = raw.getAltitude();
                     if (!Double.isNaN(lastAlt)) {

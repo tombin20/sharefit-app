@@ -122,8 +122,10 @@ public class WalkTrackerPlugin extends Plugin implements SensorEventListener {
     }
 
     private void handlePreviewGps(Location raw) {
-        float acc = raw.hasAccuracy() ? raw.getAccuracy() : 25f;
-        if (acc > 24f) return;
+        float acc = raw.hasAccuracy() ? raw.getAccuracy() : 35f;
+        // Accept up to 150m so indoor / initial cold-start lock ALWAYS shows your dot immediately!
+        // Once a tight outdoor fix (<15m) is locked, Kalman weight (1/acc^2) prevents coarse fixes from yanking it.
+        if (acc > 150f) return;
         long now = raw.getTime() > 0 ? raw.getTime() : System.currentTimeMillis();
         float spd = raw.hasSpeed() ? raw.getSpeed() : 0f;
 
@@ -142,6 +144,10 @@ public class WalkTrackerPlugin extends Plugin implements SensorEventListener {
 
         Location out = new Location(raw);
         synchronized (previewLock) {
+            if (pvVar >= 0.0 && pvLastAcc <= 15f && acc > 45f && (now - pvLastTs) < 15000L) {
+                // Ignore coarse cell jump while we already have a fresh tight GPS lock
+                return;
+            }
             pvLastAcc = acc;
             float effAcc = Math.max(2.5f, acc);
             boolean stepped = (now - pvLastStepMs) <= 2000L;
@@ -159,7 +165,7 @@ public class WalkTrackerPlugin extends Plugin implements SensorEventListener {
                 }
                 double k = pvVar / (pvVar + effAcc * effAcc);
                 if (stepped && effAcc > 6.0f) k = Math.min(k, 0.32);
-                else if (!stepped && spd < 0.45f && effAcc > 8.0f) k = Math.min(k, 0.12);
+                else if (!stepped && spd < 0.45f && effAcc > 8.0f) k = Math.min(k, 0.15);
                 pvLat += k * (raw.getLatitude() - pvLat);
                 pvLng += k * (raw.getLongitude() - pvLng);
                 pvVar = Math.max(1.5, (1.0 - k) * pvVar);
@@ -236,23 +242,71 @@ public class WalkTrackerPlugin extends Plugin implements SensorEventListener {
     public void startPreview(PluginCall call) {
         Double hCm = call.getDouble("heightCm");
         if (hCm != null && hCm >= 120.0 && hCm <= 230.0) pvHeightCm = hCm;
+        if (!hasLocationPerm()) {
+            JSObject ret = new JSObject();
+            ret.put("started", false);
+            ret.put("needsPermission", true);
+            call.resolve(ret);
+            return;
+        }
         if (!WalkTrackingService.isTrackingActive()) {
             startPreviewSensorsInternal();
-            if (hasLocationPerm() && !previewLocRunning && previewFusedClient != null) {
+            // 1) Instant LocationManager lastKnown fallback (<50ms) so dot appears immediately even on cold start
+            synchronized (previewLock) {
+                if (pvVar < 0.0) {
+                    Location lmBest = getBestLastKnownLocation();
+                    if (lmBest != null) handlePreviewGps(lmBest);
+                }
+            }
+            if (previewFusedClient != null) {
+                // 2) Immediately push last known + balanced indoor fix + fresh high-accuracy fix!
                 try {
-                    LocationRequest req = new LocationRequest.Builder(Priority.PRIORITY_HIGH_ACCURACY, 500L)
-                        .setMinUpdateIntervalMillis(300L)
-                        .setMaxUpdateDelayMillis(0L)
-                        .setMinUpdateDistanceMeters(0f)
-                        .setGranularity(Granularity.GRANULARITY_FINE)
-                        .build();
-                    previewFusedClient.requestLocationUpdates(req, previewLocCallback, Looper.getMainLooper());
-                    previewLocRunning = true;
+                    previewFusedClient.getLastLocation().addOnSuccessListener(loc -> {
+                        if (loc != null && !WalkTrackingService.isTrackingActive()) handlePreviewGps(loc);
+                    });
+                    previewFusedClient.getCurrentLocation(Priority.PRIORITY_BALANCED_POWER_ACCURACY, null).addOnSuccessListener(loc -> {
+                        if (loc != null && !WalkTrackingService.isTrackingActive()) handlePreviewGps(loc);
+                    });
+                    previewFusedClient.getCurrentLocation(Priority.PRIORITY_HIGH_ACCURACY, null).addOnSuccessListener(loc -> {
+                        if (loc != null && !WalkTrackingService.isTrackingActive()) handlePreviewGps(loc);
+                    });
                 } catch (SecurityException ignored) {
                 } catch (Exception ignored) {}
+
+                if (!previewLocRunning) {
+                    try {
+                        LocationRequest req = new LocationRequest.Builder(Priority.PRIORITY_HIGH_ACCURACY, 500L)
+                            .setMinUpdateIntervalMillis(300L)
+                            .setMaxUpdateDelayMillis(0L)
+                            .setMinUpdateDistanceMeters(0f)
+                            .setGranularity(Granularity.GRANULARITY_FINE)
+                            .build();
+                        previewFusedClient.requestLocationUpdates(req, previewLocCallback, Looper.getMainLooper());
+                        previewLocRunning = true;
+                    } catch (SecurityException ignored) {
+                    } catch (Exception ignored) {}
+                }
             }
         }
-        call.resolve(new JSObject().put("started", true));
+        JSObject ret = new JSObject();
+        ret.put("started", true);
+        ret.put("needsPermission", false);
+        call.resolve(ret);
+    }
+
+    private Location getBestLastKnownLocation() {
+        try {
+            LocationManager lm = (LocationManager) getContext().getSystemService(Context.LOCATION_SERVICE);
+            if (lm == null) return null;
+            Location best = null;
+            for (String p : lm.getProviders(true)) {
+                Location l = lm.getLastKnownLocation(p);
+                if (l != null && (best == null || l.getTime() > best.getTime())) best = l;
+            }
+            return best;
+        } catch (SecurityException e) {
+            return null;
+        }
     }
 
     @PluginMethod
@@ -345,15 +399,16 @@ public class WalkTrackerPlugin extends Plugin implements SensorEventListener {
 
     @PluginMethod
     public void requestPermissions(PluginCall call) {
+        boolean locationOnly = call.getBoolean("locationOnly", false);
         if (!hasLocationPerm()) {
             requestPermissionForAlias("location", call, "locPermCallback");
             return;
         }
-        if (Build.VERSION.SDK_INT >= 29 && !hasActivityPerm()) {
+        if (!locationOnly && Build.VERSION.SDK_INT >= 29 && !hasActivityPerm()) {
             requestPermissionForAlias("activity", call, "actPermCallback");
             return;
         }
-        if (Build.VERSION.SDK_INT >= 33 && !hasNotifPerm()) {
+        if (!locationOnly && Build.VERSION.SDK_INT >= 33 && !hasNotifPerm()) {
             requestPermissionForAlias("notifications", call, "notifPermCallback");
             return;
         }
@@ -364,12 +419,13 @@ public class WalkTrackerPlugin extends Plugin implements SensorEventListener {
 
     @PermissionCallback
     private void locPermCallback(PluginCall call) {
+        boolean locationOnly = call.getBoolean("locationOnly", false);
         boolean ok = getPermissionState("location") == PermissionState.GRANTED || hasLocationPerm();
-        if (ok && Build.VERSION.SDK_INT >= 29 && !hasActivityPerm()) {
+        if (ok && !locationOnly && Build.VERSION.SDK_INT >= 29 && !hasActivityPerm()) {
             requestPermissionForAlias("activity", call, "actPermCallback");
             return;
         }
-        if (ok && Build.VERSION.SDK_INT >= 33 && !hasNotifPerm()) {
+        if (ok && !locationOnly && Build.VERSION.SDK_INT >= 33 && !hasNotifPerm()) {
             requestPermissionForAlias("notifications", call, "notifPermCallback");
             return;
         }
@@ -422,8 +478,20 @@ public class WalkTrackerPlugin extends Plugin implements SensorEventListener {
         if (previewFusedClient != null) {
             try {
                 previewFusedClient.getLastLocation().addOnSuccessListener(loc -> {
-                    if (loc != null) call.resolve(locToJson(loc));
-                    else resolveFallbackLastKnown(call);
+                    if (loc != null) {
+                        call.resolve(locToJson(loc));
+                    } else {
+                        try {
+                            previewFusedClient.getCurrentLocation(Priority.PRIORITY_HIGH_ACCURACY, null)
+                                .addOnSuccessListener(cur -> {
+                                    if (cur != null) call.resolve(locToJson(cur));
+                                    else resolveFallbackLastKnown(call);
+                                })
+                                .addOnFailureListener(e -> resolveFallbackLastKnown(call));
+                        } catch (SecurityException se) {
+                            resolveFallbackLastKnown(call);
+                        }
+                    }
                 }).addOnFailureListener(e -> resolveFallbackLastKnown(call));
                 return;
             } catch (SecurityException e) {
@@ -442,8 +510,10 @@ public class WalkTrackerPlugin extends Plugin implements SensorEventListener {
         }
         Location best = null;
         try {
-            Location l = lm.getLastKnownLocation(LocationManager.GPS_PROVIDER);
-            if (l != null) best = l;
+            for (String p : lm.getProviders(true)) {
+                Location l = lm.getLastKnownLocation(p);
+                if (l != null && (best == null || l.getTime() > best.getTime())) best = l;
+            }
         } catch (SecurityException ignored) {}
         call.resolve(best != null ? locToJson(best) : new JSObject());
     }

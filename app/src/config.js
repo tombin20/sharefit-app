@@ -1,8 +1,8 @@
 export const APP_CONFIG = {
   APP_NAME: 'ShareFit',
-  APP_VERSION: '2.8.0',
+  APP_VERSION: '2.8.1',
   APP_SCHEMA_VER: 4,
-  NATIVE_VERSION: 20800,
+  NATIVE_VERSION: 20801,
   // Populated automatically when pushed to GitHub (owner/repo)
   GITHUB_REPO: 'tombin20/sharefit-app',
   // Brand-new standalone ShareFit Sync Worker + fresh D1 DB (100% separate from old web)

@@ -2446,6 +2446,9 @@ async function bootstrap() {
     };
     S.sel = td;
     if (new URLSearchParams(location.search).get('__qa_sim') === '1') {
+      // Simulate immediate live GPS preview lock upon entering app (before pressing START WORKOUT!)
+      walkEngine.currentPos = { lat: 21.0355, lng: 105.7645, alt: 12, accuracy: 8, ts: Date.now(), cached: false };
+      walkEngine.accuracy = 8;
       let simStarted = false;
       walkEngine.subscribe((s) => {
         if (s.status === 'running' && !simStarted) {
@@ -2529,6 +2532,8 @@ async function bootstrap() {
   })();
 
   if (store.isLoggedIn()) {
+    // Immediately warm GPS on app open (in parallel with sync!) so your blue dot is already locked before opening Walk tab!
+    walkEngine.startPreviewGps();
     S.loading = true;
     render();
     try {
@@ -2543,7 +2548,6 @@ async function bootstrap() {
       S.tab = 'walk';
       S.sub = null;
     } else {
-      // Auto-warm live GPS + PDR + compass on app open so position is instant on Walk map!
       walkEngine.startPreviewGps(getMyLatestBody()?.height);
     }
   }

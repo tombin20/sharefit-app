@@ -8,6 +8,21 @@ export const WalkTrackerNative = registerPlugin('WalkTracker');
 
 const CHECKPOINT_KEY = 'sf_active_walk_v2';
 const WALK_PREFS_KEY = 'sf_walk_prefs_v1';
+const LAST_POS_KEY = 'sf_last_pos_v1';
+
+function readCachedPos() {
+  try {
+    const p = JSON.parse(localStorage.getItem(LAST_POS_KEY) || 'null');
+    if (p && typeof p.lat === 'number' && typeof p.lng === 'number') return p;
+  } catch (e) {}
+  return null;
+}
+
+function saveCachedPos(lat, lng) {
+  try {
+    localStorage.setItem(LAST_POS_KEY, JSON.stringify({ lat, lng, ts: Date.now() }));
+  } catch (e) {}
+}
 
 export function getWalkPrefs() {
   try {
@@ -147,7 +162,9 @@ class WalkEngine {
     this.speedKmh = 0;
     this.accuracy = 999;
     this.heading = 0;
-    this.currentPos = null;
+    const cached = readCachedPos();
+    this.currentPos = cached ? { lat: cached.lat, lng: cached.lng, alt: 0, accuracy: 45, ts: 0, cached: true } : null;
+    this._previewPermPending = false;
     this.route = [];
     this.splits = []; // [{ km: 1, sec: 580 }, ...]
     this.lastSplitKm = 0;
@@ -253,42 +270,57 @@ class WalkEngine {
     if (heightCm > 100 && heightCm < 240) this.heightCm = heightCm;
     if (Capacitor.isNativePlatform()) {
       try {
-        const perm = await WalkTrackerNative.requestPermissions();
-        if (!perm?.granted) return;
         await this.attachCompassListener();
-        if (this.status === 'idle') {
-          if (!this.nativePreviewSub) {
-            this.nativePreviewSub = await WalkTrackerNative.addListener('previewLocation', (loc) => {
-              if (this.status !== 'idle' || !loc || typeof loc.lat !== 'number') return;
-              const acc = typeof loc.accuracy === 'number' ? loc.accuracy : 20;
-              if (acc > 28) return;
-              this.currentPos = { lat: loc.lat, lng: loc.lng, alt: loc.alt || 0, accuracy: acc, ts: loc.ts || Date.now() };
-              this.accuracy = acc;
-              if (Date.now() - this.lastCompassMs > 3000 && typeof loc.bearing === 'number' && loc.bearing > 0) {
-                this.emitHeading(loc.bearing);
-              }
-              this.emit();
-            });
+        if (this.status === 'idle' && !this.nativePreviewSub) {
+          this.nativePreviewSub = await WalkTrackerNative.addListener('previewLocation', (loc) => {
+            if (this.status !== 'idle' || !loc || typeof loc.lat !== 'number') return;
+            const acc = typeof loc.accuracy === 'number' ? loc.accuracy : 25;
+            if (acc > 150) return;
+            this.currentPos = { lat: loc.lat, lng: loc.lng, alt: loc.alt || 0, accuracy: acc, ts: loc.ts || Date.now(), cached: false };
+            this.accuracy = acc;
+            saveCachedPos(loc.lat, loc.lng);
+            this.emit();
+          });
+        }
+        let res = await WalkTrackerNative.startPreview({ heightCm: this.heightCm });
+        if (res?.needsPermission) {
+          if (this._previewPermPending) return;
+          this._previewPermPending = true;
+          try {
+            const perm = await WalkTrackerNative.requestPermissions({ locationOnly: true });
+            if (!perm?.granted) return;
+          } finally {
+            this._previewPermPending = false;
           }
-          if (!this.currentPos) {
-            const loc = await WalkTrackerNative.getCurrentPosition();
-            if (loc && loc.lat && (loc.accuracy ?? 20) <= 30) {
-              this.currentPos = { ...loc, ts: loc.ts || Date.now() };
-              this.accuracy = loc.accuracy ?? 15;
+          res = await WalkTrackerNative.startPreview({ heightCm: this.heightCm });
+        }
+        if (this.status === 'idle' && (!this.currentPos || this.currentPos.cached)) {
+          WalkTrackerNative.getCurrentPosition()
+            .then((loc) => {
+              if (this.status !== 'idle' || !loc || typeof loc.lat !== 'number' || typeof loc.lng !== 'number') return;
+              if (this.currentPos && !this.currentPos.cached && Date.now() - (this.currentPos.ts || 0) < 4000) return;
+              this.currentPos = { ...loc, ts: loc.ts || Date.now(), cached: false };
+              this.accuracy = loc.accuracy ?? 25;
+              saveCachedPos(loc.lat, loc.lng);
               this.emit();
-            }
-          }
-          await WalkTrackerNative.startPreview({ heightCm: this.heightCm });
-        } else {
-          await WalkTrackerNative.startPreview({ heightCm: this.heightCm });
+            })
+            .catch(() => {});
         }
       } catch (e) {}
     } else if (this.status === 'idle' && navigator.geolocation) {
       if (this.previewWatchId != null) return;
       this.previewWatchId = navigator.geolocation.watchPosition(
         (pos) => {
-          this.currentPos = { lat: pos.coords.latitude, lng: pos.coords.longitude, alt: pos.coords.altitude, accuracy: pos.coords.accuracy, ts: Date.now() };
+          this.currentPos = {
+            lat: pos.coords.latitude,
+            lng: pos.coords.longitude,
+            alt: pos.coords.altitude,
+            accuracy: pos.coords.accuracy,
+            ts: Date.now(),
+            cached: false,
+          };
           this.accuracy = pos.coords.accuracy ?? 20;
+          saveCachedPos(pos.coords.latitude, pos.coords.longitude);
           if (pos.coords.heading != null && !isNaN(pos.coords.heading)) this.emitHeading(pos.coords.heading);
           this.emit();
         },
@@ -608,18 +640,18 @@ class WalkEngine {
     if (!pt || typeof pt.lat !== 'number' || typeof pt.lng !== 'number') return;
     const acc = typeof pt.accuracy === 'number' ? pt.accuracy : 15;
     this.accuracy = acc;
-    // Reject noisy GPS spikes (>24m) so blue puck & route never jump!
-    if (acc > 24) {
+    if (acc > 65) {
       this.emit();
       return;
     }
     this.currentPos = { lat: pt.lat, lng: pt.lng, alt: pt.alt, accuracy: acc, ts: pt.ts || Date.now() };
-    // Only fall back to GPS movement bearing if hardware compass hasn't updated recently
-    if (Date.now() - this.lastCompassMs > 3000 && typeof pt.bearing === 'number' && !isNaN(pt.bearing) && pt.bearing > 0) {
-      this.emitHeading(pt.bearing);
-    }
+    saveCachedPos(pt.lat, pt.lng);
 
     if (this.status !== 'running' && this.status !== 'auto_paused') {
+      this.emit();
+      return;
+    }
+    if (acc > 28) {
       this.emit();
       return;
     }

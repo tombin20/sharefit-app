@@ -174,24 +174,12 @@ export function formatWalkDateVN(ts) {
   return `${days[d.getDay()]}, thg ${d.getMonth() + 1} ${d.getDate()} lúc ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
 }
 
-function createUserPuckEl(heading = 0) {
+function createUserPuckEl() {
   const el = document.createElement('div');
-  el.style.cssText = 'position:relative;width:44px;height:44px;display:flex;align-items:center;justify-content:center;pointer-events:none;';
+  el.style.cssText = 'position:relative;width:32px;height:32px;display:flex;align-items:center;justify-content:center;pointer-events:none;';
   el.innerHTML = `
-    <div class="puck-rotor" style="position:absolute;inset:0;transform:rotate(${Math.round(heading)}deg);will-change:transform;">
-      <svg viewBox="0 0 44 44" width="44" height="44" style="display:block;overflow:visible">
-        <defs>
-          <radialGradient id="puckBeam" cx="50%" cy="50%" r="50%">
-            <stop offset="0%" stop-color="#38bdf8" stop-opacity="0.58"/>
-            <stop offset="100%" stop-color="#38bdf8" stop-opacity="0"/>
-          </radialGradient>
-        </defs>
-        <path d="M22 22 L8 -8 A32 32 0 0 1 36 -8 Z" fill="url(#puckBeam)"/>
-        <polygon points="22,1 16,13 22,10 28,13" fill="#38bdf8" stroke="#080c14" stroke-width="1.2" stroke-linejoin="round"/>
-      </svg>
-    </div>
-    <div style="position:absolute;width:28px;height:28px;border-radius:50%;background:rgba(56,189,248,0.22);"></div>
-    <div style="position:relative;width:16px;height:16px;border-radius:50%;background:#38bdf8;border:3px solid #ffffff;box-shadow:0 0 14px rgba(56,189,248,0.85);"></div>
+    <div style="position:absolute;inset:0;border-radius:50%;background:rgba(56,189,248,0.26);box-shadow:0 0 18px rgba(56,189,248,0.45);"></div>
+    <div style="position:relative;width:17px;height:17px;border-radius:50%;background:#38bdf8;border:3px solid #ffffff;box-shadow:0 0 12px rgba(56,189,248,0.95);"></div>
   `;
   return el;
 }
@@ -228,7 +216,7 @@ function ensureRouteLayers(map, routeLatLng) {
 
 export function renderWalkScreenHtml(snap) {
   const acc = snap.accuracy ?? 999;
-  const gpsCls = acc <= 15 ? 'strong' : acc <= 35 ? 'good' : '';
+  const gpsCls = acc <= 18 ? 'strong' : acc <= 65 ? 'good' : '';
   const act = ACTIVITIES.find((a) => a.id === snap.activity) || ACTIVITIES[0];
   const isIdle = snap.status === 'idle';
   const isPaused = snap.status === 'paused' || snap.status === 'auto_paused';
@@ -379,38 +367,23 @@ export async function mountLiveWalkMap(ctx) {
 
   liveMap.on('dragstart', () => (followUser = false));
 
+  let hasRealLock = !!(snap.currentPos && !snap.currentPos.cached);
   if (snap.currentPos) {
     dispLngLat = [snap.currentPos.lng, snap.currentPos.lat];
     targetLngLat = [snap.currentPos.lng, snap.currentPos.lat];
-    dispHeading = snap.heading || 0;
-    targetHeading = snap.heading || 0;
-    liveMarkerEl = createUserPuckEl(dispHeading);
+    liveMarkerEl = createUserPuckEl();
     liveMarker = new maplibregl.Marker({ element: liveMarkerEl }).setLngLat(dispLngLat).addTo(liveMap);
   }
   latestRouteRef = snap.route || [];
   latestTrackingActive = snap.status !== 'idle';
 
-  // 22Hz native hardware compass -> silky 60fps puck cone rotation (zero DOM churn!)
-  liveHeadingUnsub = walkEngine.subscribeHeading((deg) => {
-    targetHeading = deg;
-  });
-
-  // 60fps smooth position glide + heading lerp + live-glued curved route tail!
+  // 60fps smooth position glide + live-glued curved route tail (clean blue dot only, no arrow!)
   let lastFrameMs = performance.now();
   const animTick = (now) => {
     if (!liveMap) return;
     const dt = Math.min(0.1, Math.max(0.004, (now - lastFrameMs) / 1000));
     lastFrameMs = now;
 
-    // 1) Smooth shortest-angle heading rotation
-    const hDiff = ((targetHeading - dispHeading + 540) % 360) - 180;
-    if (Math.abs(hDiff) > 0.15) {
-      dispHeading = (dispHeading + hDiff * (1 - Math.exp(-dt * 15)) + 360) % 360;
-      const rotor = liveMarkerEl?.querySelector('.puck-rotor');
-      if (rotor) rotor.style.transform = `rotate(${dispHeading.toFixed(1)}deg)`;
-    }
-
-    // 2) Smooth position glide + live-attached route tail + camera follow
     if (targetLngLat && dispLngLat && liveMarker) {
       const dLng = targetLngLat[0] - dispLngLat[0];
       const dLat = targetLngLat[1] - dispLngLat[1];
@@ -422,7 +395,7 @@ export async function mountLiveWalkMap(ctx) {
         if (followUser && !liveMap.isMoving()) {
           liveMap.jumpTo({ center: dispLngLat });
         }
-        // Keep the neon route tail glued straight into the center of the blue puck!
+        // Keep the neon route tail glued straight into the center of the blue dot!
         if (latestTrackingActive && latestRouteRef.length >= 1 && liveMap.isStyleLoaded()) {
           ensureRouteLayers(liveMap, [...latestRouteRef, [dispLngLat[1], dispLngLat[0]]]);
         }
@@ -437,8 +410,12 @@ export async function mountLiveWalkMap(ctx) {
     hapticLight();
     followUser = true;
     const s = walkEngine.getSnapshot();
-    if (s.currentPos && liveMap) liveMap.flyTo({ center: [s.currentPos.lng, s.currentPos.lat], zoom: Math.max(liveMap.getZoom(), 16) });
-    else walkEngine.startPreviewGps();
+    if (s.currentPos && liveMap) {
+      liveMap.flyTo({ center: [s.currentPos.lng, s.currentPos.lat], zoom: Math.max(liveMap.getZoom(), 16.4), duration: 450 });
+    }
+    if (!s.currentPos || s.currentPos.cached || s.accuracy > 50) {
+      walkEngine.startPreviewGps(ctx.getMyLatestBody()?.height);
+    }
   });
 
   document.getElementById('walk-layer-btn')?.addEventListener('click', async () => {
@@ -520,7 +497,7 @@ export async function mountLiveWalkMap(ctx) {
     };
   });
   bindWalkActionButtons(ctx);
-  walkEngine.startPreviewGps();
+  walkEngine.startPreviewGps(ctx.getMyLatestBody()?.height);
 
   let prevStatus = snap.status;
   liveUnsub = walkEngine.subscribe((s) => {
@@ -569,18 +546,22 @@ export async function mountLiveWalkMap(ctx) {
     }
 
     const badge = document.getElementById('walk-gps-badge');
-    if (badge) badge.className = 'gps-badge ' + (s.accuracy <= 15 ? 'strong' : s.accuracy <= 35 ? 'good' : '');
+    if (badge) badge.className = 'gps-badge ' + (s.accuracy <= 18 ? 'strong' : s.accuracy <= 65 ? 'good' : '');
 
     if (liveMap && s.currentPos) {
       const lngLat = [s.currentPos.lng, s.currentPos.lat];
       targetLngLat = lngLat;
-      targetHeading = s.heading || targetHeading;
       if (!liveMarker) {
         dispLngLat = [...lngLat];
-        dispHeading = targetHeading;
-        liveMarkerEl = createUserPuckEl(dispHeading);
+        liveMarkerEl = createUserPuckEl();
         liveMarker = new maplibregl.Marker({ element: liveMarkerEl }).setLngLat(dispLngLat).addTo(liveMap);
-        liveMap.flyTo({ center: dispLngLat, zoom: 16.6, duration: 500 });
+        if (followUser) liveMap.flyTo({ center: dispLngLat, zoom: Math.max(liveMap.getZoom(), 16.4), duration: 450 });
+        if (!s.currentPos.cached) hasRealLock = true;
+      } else if (!hasRealLock && !s.currentPos.cached) {
+        hasRealLock = true;
+        dispLngLat = [...lngLat];
+        liveMarker.setLngLat(dispLngLat);
+        if (followUser) liveMap.flyTo({ center: dispLngLat, zoom: Math.max(liveMap.getZoom(), 16.4), duration: 450 });
       }
     }
     latestRouteRef = s.route || [];
