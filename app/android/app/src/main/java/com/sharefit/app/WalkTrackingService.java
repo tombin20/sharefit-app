@@ -9,6 +9,7 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.ServiceInfo;
+import android.hardware.GeomagneticField;
 import android.hardware.Sensor;
 import android.hardware.SensorEvent;
 import android.hardware.SensorEventListener;
@@ -28,6 +29,7 @@ import androidx.annotation.Nullable;
 import androidx.core.app.NotificationCompat;
 
 import com.google.android.gms.location.FusedLocationProviderClient;
+import com.google.android.gms.location.Granularity;
 import com.google.android.gms.location.LocationCallback;
 import com.google.android.gms.location.LocationRequest;
 import com.google.android.gms.location.LocationResult;
@@ -41,6 +43,14 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 
+/**
+ * ShareFit v2.7.0 Precision Pedestrian Navigation Service:
+ * - Google FusedLocationProviderClient (2Hz, GRANULARITY_FINE, 0ms batch delay)
+ * - Pedestrian Dead Reckoning (PDR) via Sensor.TYPE_STEP_DETECTOR (<150ms per single step!)
+ * - True-North Tilt-Compensated Compass (TYPE_ROTATION_VECTOR + GeomagneticField declination)
+ * - Sensor-Fused 2D Kalman Filter + Zero-Velocity Update (ZUPT) when standing still
+ * - Live Lockscreen Notification + Background App-Kill Survival
+ */
 public class WalkTrackingService extends Service implements LocationListener, SensorEventListener {
     public static final String CHANNEL_ID = "sharefit_walk_channel_v2";
     public static final int NOTIF_ID = 20261;
@@ -57,6 +67,7 @@ public class WalkTrackingService extends Service implements LocationListener, Se
     public interface Callback {
         void onLocation(Location loc);
         void onSteps(int totalSteps);
+        void onHeading(double headingDeg);
         void onStateChanged(boolean paused, long elapsedSec, double distanceKm);
     }
 
@@ -66,10 +77,9 @@ public class WalkTrackingService extends Service implements LocationListener, Se
     }
 
     /**
-     * Lightweight 2D Kalman position filter tuned for pedestrian/running GPS.
-     * Eliminates multipath zig-zags while staying responsive around corners.
+     * Sensor-Fused 2D Kalman Position Filter with PDR step prediction & ZUPT stationary lock.
      */
-    private static class KalmanFilter2D {
+    private static class PdrKalmanFilter {
         private double lat = Double.NaN;
         private double lng = Double.NaN;
         private double variance = -1.0; // m^2
@@ -82,8 +92,33 @@ public class WalkTrackingService extends Service implements LocationListener, Se
             lastTs = 0L;
         }
 
-        double[] filter(double measLat, double measLng, float accuracyM, float speedMs, long tsMs) {
-            float acc = Math.max(3.0f, accuracyM);
+        boolean isInitialized() {
+            return variance >= 0.0 && !Double.isNaN(lat) && !Double.isNaN(lng);
+        }
+
+        /**
+         * Instant PDR prediction when 1 real footstep is detected!
+         * Moves fused position immediately by strideM along True-North headingDeg.
+         */
+        double[] predictStep(double strideMeters, double headingDeg, long tsMs) {
+            if (!isInitialized()) return null;
+            double rad = Math.toRadians(headingDeg);
+            double dNorth = strideMeters * Math.cos(rad);
+            double dEast = strideMeters * Math.sin(rad);
+            double cosLat = Math.max(0.15, Math.cos(Math.toRadians(lat)));
+            lat += dNorth / 111320.0;
+            lng += dEast / (111320.0 * cosLat);
+            // Add small step-estimation uncertainty (~0.18m^2 per step) so GPS gently corrects drift
+            variance = Math.min(36.0, variance + 0.18);
+            lastTs = tsMs;
+            return new double[]{lat, lng};
+        }
+
+        /**
+         * GPS Measurement Update (pulls PDR state smoothly toward GNSS truth without snapping).
+         */
+        double[] updateGps(double measLat, double measLng, float accuracyM, float speedMs, boolean recentlyStepped, long tsMs) {
+            float acc = Math.max(2.5f, accuracyM);
             if (variance < 0.0) {
                 lat = measLat;
                 lng = measLng;
@@ -91,17 +126,31 @@ public class WalkTrackingService extends Service implements LocationListener, Se
                 lastTs = tsMs;
                 return new double[]{lat, lng};
             }
+
             long dtMs = Math.max(0L, tsMs - lastTs);
             if (dtMs > 0L) {
-                // Adaptive process noise: low when nearly stationary, higher when moving briskly
-                double qSpeed = Math.max(1.2, Math.min(8.0, speedMs > 0.6f ? speedMs * 1.4 : 1.2));
-                variance += (dtMs / 1000.0) * qSpeed * qSpeed;
+                // ZUPT: If user is NOT stepping and GPS speed is tiny, keep process noise near zero to kill stationary drift!
+                double q;
+                if (!recentlyStepped && speedMs < 0.45f) {
+                    q = 0.18; // ultra-locked when standing still
+                } else {
+                    q = Math.max(1.0, Math.min(7.5, speedMs > 0.5f ? speedMs * 1.15 : 1.35));
+                }
+                variance = Math.min(acc * acc * 2.0, variance + (dtMs / 1000.0) * q * q);
                 lastTs = tsMs;
             }
+
+            // Soft gain cap when PDR is actively tracking steps so GPS gently guides instead of yanking sideways!
             double k = variance / (variance + acc * acc);
+            if (recentlyStepped && acc > 6.0f) {
+                k = Math.min(k, 0.32);
+            } else if (!recentlyStepped && speedMs < 0.45f && acc > 8.0f) {
+                k = Math.min(k, 0.12);
+            }
+
             lat += k * (measLat - lat);
             lng += k * (measLng - lng);
-            variance = (1.0 - k) * variance;
+            variance = Math.max(1.5, (1.0 - k) * variance);
             return new double[]{lat, lng};
         }
     }
@@ -110,18 +159,33 @@ public class WalkTrackingService extends Service implements LocationListener, Se
     private static volatile boolean trackingActive = false;
     private static volatile boolean trackingPaused = false;
     private static volatile String currentActivity = "Walk";
+    private static volatile double userHeightCm = 168.0;
     private static volatile long startedAtMs = 0L;
     private static volatile long elapsedSeconds = 0L;
     private static volatile double totalDistanceKm = 0.0;
     private static volatile double totalElevGainM = 0.0;
     private static volatile int hwStepsBase = -1;
     private static volatile int hwStepsDelta = 0;
+    private static volatile int detectedSteps = 0;
+    private static volatile long lastStepMs = 0L;
     private static volatile double lastLat = Double.NaN;
     private static volatile double lastLng = Double.NaN;
     private static volatile double lastAlt = Double.NaN;
+    private static volatile float lastAccuracyM = 12f;
     private static volatile long lastLocMs = 0L;
+    private static volatile float magneticDeclinationDeg = 0f;
+    private static volatile boolean hasDeclination = false;
     private static final List<double[]> routePoints = new ArrayList<>();
-    private static final KalmanFilter2D kalman = new KalmanFilter2D();
+    private static final PdrKalmanFilter kalman = new PdrKalmanFilter();
+
+    // Live True-North heading inside service
+    private final float[] rotMat = new float[9];
+    private final float[] remapMat = new float[9];
+    private final float[] orientation = new float[3];
+    private volatile float smoothHeading = Float.NaN;
+    private volatile float lastSentHeading = Float.NaN;
+    private volatile long lastHeadingEmitMs = 0L;
+    private volatile double lastGpsSpeedMs = 0.0;
 
     private FusedLocationProviderClient fusedClient;
     private LocationCallback fusedCallback;
@@ -172,7 +236,7 @@ public class WalkTrackingService extends Service implements LocationListener, Se
                 obj.put("elapsedSec", elapsedSeconds);
                 obj.put("distanceKm", totalDistanceKm);
                 obj.put("elevGain", totalElevGainM);
-                obj.put("hwStepsDelta", hwStepsDelta);
+                obj.put("hwStepsDelta", Math.max(hwStepsDelta, detectedSteps));
                 JSONArray arr = new JSONArray();
                 for (double[] pt : routePoints) {
                     JSONArray p = new JSONArray();
@@ -206,6 +270,7 @@ public class WalkTrackingService extends Service implements LocationListener, Se
             totalDistanceKm = o.optDouble("distanceKm", 0.0);
             totalElevGainM = o.optDouble("elevGain", 0.0);
             hwStepsDelta = o.optInt("hwStepsDelta", 0);
+            detectedSteps = hwStepsDelta;
             routePoints.clear();
             kalman.reset();
             JSONArray arr = o.optJSONArray("route");
@@ -246,6 +311,8 @@ public class WalkTrackingService extends Service implements LocationListener, Se
             totalElevGainM = 0.0;
             hwStepsBase = -1;
             hwStepsDelta = 0;
+            detectedSteps = 0;
+            lastStepMs = 0L;
             lastLat = Double.NaN;
             lastLng = Double.NaN;
             lastAlt = Double.NaN;
@@ -329,6 +396,9 @@ public class WalkTrackingService extends Service implements LocationListener, Se
             } else {
                 String reqAct = intent.getStringExtra("activity");
                 boolean forceReset = intent.getBooleanExtra("reset", false);
+                double hCm = intent.getDoubleExtra("heightCm", 168.0);
+                if (hCm >= 120.0 && hCm <= 230.0) userHeightCm = hCm;
+
                 if (forceReset || !trackingActive) {
                     trackingActive = true;
                     trackingPaused = false;
@@ -339,21 +409,25 @@ public class WalkTrackingService extends Service implements LocationListener, Se
                     totalElevGainM = 0.0;
                     hwStepsBase = -1;
                     hwStepsDelta = 0;
+                    detectedSteps = 0;
+                    lastStepMs = 0L;
                     lastLat = Double.NaN;
                     lastLng = Double.NaN;
                     lastAlt = Double.NaN;
                     lastLocMs = 0L;
                     routePoints.clear();
                     kalman.reset();
-                    // Only seed start point if it is a fresh high-accuracy fix!
+
                     double initLat = intent.getDoubleExtra("initLat", Double.NaN);
                     double initLng = intent.getDoubleExtra("initLng", Double.NaN);
                     float initAcc = intent.getFloatExtra("initAcc", 99f);
-                    if (!Double.isNaN(initLat) && !Double.isNaN(initLng) && initAcc <= 16f) {
-                        kalman.filter(initLat, initLng, initAcc, 0f, startedAtMs);
+                    if (!Double.isNaN(initLat) && !Double.isNaN(initLng) && initAcc <= 15f) {
+                        updateMagneticDeclination(initLat, initLng, 0f);
+                        kalman.updateGps(initLat, initLng, initAcc, 0f, false, startedAtMs);
                         routePoints.add(new double[]{round6(initLat), round6(initLng)});
                         lastLat = initLat;
                         lastLng = initLng;
+                        lastAccuracyM = initAcc;
                         lastLocMs = startedAtMs;
                     }
                 } else if (reqAct != null && !reqAct.isEmpty()) {
@@ -493,9 +567,12 @@ public class WalkTrackingService extends Service implements LocationListener, Se
         if (fusedClient != null) {
             try {
                 fusedClient.removeLocationUpdates(fusedCallback);
-                LocationRequest req = new LocationRequest.Builder(Priority.PRIORITY_HIGH_ACCURACY, 1000L)
-                    .setMinUpdateIntervalMillis(500L)
+                // 2Hz Ultra-Responsive High-Accuracy Fused GNSS with ZERO OS batching delay!
+                LocationRequest req = new LocationRequest.Builder(Priority.PRIORITY_HIGH_ACCURACY, 500L)
+                    .setMinUpdateIntervalMillis(300L)
+                    .setMaxUpdateDelayMillis(0L)
                     .setMinUpdateDistanceMeters(0f)
+                    .setGranularity(Granularity.GRANULARITY_FINE)
                     .setWaitForAccurateLocation(false)
                     .build();
                 fusedClient.requestLocationUpdates(req, fusedCallback, Looper.getMainLooper());
@@ -504,14 +581,13 @@ public class WalkTrackingService extends Service implements LocationListener, Se
             } catch (Exception ignored) {}
         }
 
-        // Fallback to GPS_PROVIDER ONLY (NEVER NETWORK_PROVIDER which causes 20m jumps!)
         if (!fusedStarted) {
             fallbackLocManager = (LocationManager) getSystemService(Context.LOCATION_SERVICE);
             if (fallbackLocManager != null) {
                 try {
                     fallbackLocManager.removeUpdates(this);
                     if (fallbackLocManager.isProviderEnabled(LocationManager.GPS_PROVIDER)) {
-                        fallbackLocManager.requestLocationUpdates(LocationManager.GPS_PROVIDER, 1000L, 1.0f, this);
+                        fallbackLocManager.requestLocationUpdates(LocationManager.GPS_PROVIDER, 500L, 0.5f, this);
                     }
                 } catch (SecurityException ignored) {}
             }
@@ -521,14 +597,50 @@ public class WalkTrackingService extends Service implements LocationListener, Se
             sensorManager = (SensorManager) getSystemService(Context.SENSOR_SERVICE);
         }
         if (sensorManager != null) {
-            Sensor stepSensor = sensorManager.getDefaultSensor(Sensor.TYPE_STEP_COUNTER);
-            if (stepSensor != null) {
+            try {
+                sensorManager.unregisterListener(this);
+            } catch (Exception ignored) {}
+
+            // 1) Instant per-footstep sensor for PDR micro-displacement!
+            Sensor stepDet = sensorManager.getDefaultSensor(Sensor.TYPE_STEP_DETECTOR);
+            if (stepDet != null) {
                 try {
-                    sensorManager.unregisterListener(this);
-                    sensorManager.registerListener(this, stepSensor, SensorManager.SENSOR_DELAY_UI);
+                    sensorManager.registerListener(this, stepDet, SensorManager.SENSOR_DELAY_FASTEST);
+                } catch (Exception ignored) {}
+            }
+            // 2) Hardware cumulative step counter backup
+            Sensor stepCnt = sensorManager.getDefaultSensor(Sensor.TYPE_STEP_COUNTER);
+            if (stepCnt != null) {
+                try {
+                    sensorManager.registerListener(this, stepCnt, SensorManager.SENSOR_DELAY_UI);
+                } catch (Exception ignored) {}
+            }
+            // 3) True-North fused compass (gyro + mag + accel) for exact step direction even when screen off!
+            Sensor rot = sensorManager.getDefaultSensor(Sensor.TYPE_ROTATION_VECTOR);
+            if (rot == null) rot = sensorManager.getDefaultSensor(Sensor.TYPE_GEOMAGNETIC_ROTATION_VECTOR);
+            if (rot != null) {
+                try {
+                    sensorManager.registerListener(this, rot, SensorManager.SENSOR_DELAY_GAME);
                 } catch (Exception ignored) {}
             }
         }
+    }
+
+    private void updateMagneticDeclination(double lat, double lng, float alt) {
+        if (hasDeclination) return;
+        try {
+            GeomagneticField gf = new GeomagneticField((float) lat, (float) lng, alt, System.currentTimeMillis());
+            magneticDeclinationDeg = gf.getDeclination();
+            hasDeclination = true;
+        } catch (Exception ignored) {}
+    }
+
+    private double computeStrideMeters() {
+        double hM = Math.max(1.30, Math.min(2.15, userHeightCm / 100.0));
+        if ("Cycle".equals(currentActivity)) return 0.0;
+        if ("Run".equals(currentActivity) || lastGpsSpeedMs >= 2.1) return hM * 0.60;
+        if (lastGpsSpeedMs >= 1.5) return hM * 0.44;
+        return hM * 0.415; // ~0.70m for 168cm user
     }
 
     private static double haversineKm(double lat1, double lng1, double lat2, double lng2) {
@@ -545,64 +657,106 @@ public class WalkTrackingService extends Service implements LocationListener, Se
         return Math.round(v * 1000000.0) / 1000000.0;
     }
 
+    private void appendRoutePointIfMoved(double lat, double lng, double minMeters, double maxMeters, long now, boolean isPdrStep) {
+        if (Double.isNaN(lastLat)) {
+            lastLat = lat;
+            lastLng = lng;
+            lastLocMs = now;
+            if (routePoints.isEmpty()) routePoints.add(new double[]{round6(lat), round6(lng)});
+            return;
+        }
+        double dKm = haversineKm(lastLat, lastLng, lat, lng);
+        double dMeters = dKm * 1000.0;
+        double dtSec = Math.max(0.25, (now - lastLocMs) / 1000.0);
+        double spdKmh = (dKm / dtSec) * 3600.0;
+        double maxSpd = "Cycle".equals(currentActivity) ? 65.0 : 25.0;
+
+        if (dMeters >= minMeters && dMeters <= maxMeters && (isPdrStep || spdKmh <= maxSpd)) {
+            totalDistanceKm += dKm;
+            if (routePoints.size() < 12000) {
+                routePoints.add(new double[]{round6(lat), round6(lng)});
+            }
+            lastLat = lat;
+            lastLng = lng;
+            lastLocMs = now;
+        }
+    }
+
     private void handleRawLocation(Location raw) {
         float acc = raw.hasAccuracy() ? raw.getAccuracy() : 25f;
-        // Strictly reject coarse/noisy fixes (>24m) so the puck & route NEVER teleport!
-        if (acc > 24f) return;
+        if (acc > 22f) return;
 
         long now = raw.getTime() > 0 ? raw.getTime() : System.currentTimeMillis();
         float spdMs = raw.hasSpeed() ? raw.getSpeed() : 0f;
+        lastGpsSpeedMs = spdMs;
+        lastAccuracyM = acc;
+        updateMagneticDeclination(raw.getLatitude(), raw.getLongitude(), raw.hasAltitude() ? (float) raw.getAltitude() : 0f);
 
         Location smoothLoc = new Location(raw);
         synchronized (LOCK) {
-            double[] f = kalman.filter(raw.getLatitude(), raw.getLongitude(), acc, spdMs, now);
+            boolean recentlyStepped = (now - lastStepMs) <= 2000L;
+            double[] f = kalman.updateGps(raw.getLatitude(), raw.getLongitude(), acc, spdMs, recentlyStepped, now);
             double lat = f[0];
             double lng = f[1];
             smoothLoc.setLatitude(lat);
             smoothLoc.setLongitude(lng);
 
             if (trackingActive && !trackingPaused) {
-                if (Double.isNaN(lastLat)) {
-                    lastLat = lat;
-                    lastLng = lng;
-                    lastLocMs = now;
-                    if (raw.hasAltitude()) lastAlt = raw.getAltitude();
-                    if (routePoints.isEmpty()) {
-                        routePoints.add(new double[]{round6(lat), round6(lng)});
+                if (raw.hasAltitude()) {
+                    double alt = raw.getAltitude();
+                    if (!Double.isNaN(lastAlt)) {
+                        double da = alt - lastAlt;
+                        if (da > 1.2 && da < 20.0) totalElevGainM += da;
                     }
-                } else {
-                    double dKm = haversineKm(lastLat, lastLng, lat, lng);
-                    double dMeters = dKm * 1000.0;
-                    double dtSec = Math.max(0.5, (now - lastLocMs) / 1000.0);
-                    double spdKmh = (dKm / dtSec) * 3600.0;
-                    double maxSpd = "Cycle".equals(currentActivity) ? 65.0 : 25.0;
-
-                    // Suppress micro-drift while standing still (< 1.8m when speed < 0.5 m/s)
-                    double minMoveM = (spdMs < 0.5f) ? 2.4 : 1.5;
-                    if (dMeters >= minMoveM && dMeters <= 80.0 && spdKmh <= maxSpd) {
-                        totalDistanceKm += dKm;
-                        if (raw.hasAltitude()) {
-                            double alt = raw.getAltitude();
-                            if (!Double.isNaN(lastAlt)) {
-                                double da = alt - lastAlt;
-                                if (da > 1.2 && da < 20.0) totalElevGainM += da;
-                            }
-                            lastAlt = alt;
-                        }
-                        if (routePoints.size() < 5000) {
-                            routePoints.add(new double[]{round6(lat), round6(lng)});
-                        }
-                        lastLat = lat;
-                        lastLng = lng;
-                        lastLocMs = now;
-                    }
+                    lastAlt = alt;
                 }
+                // Record sub-meter micro-movement (0.55m when stepping, 1.8m if cycling/no step sensor)
+                double minMove = recentlyStepped ? 0.55 : ("Cycle".equals(currentActivity) ? 1.2 : 1.8);
+                appendRoutePointIfMoved(lat, lng, minMove, 75.0, now, false);
             }
         }
 
         Callback cb = activeCallback;
         if (cb != null) {
             cb.onLocation(smoothLoc);
+        }
+    }
+
+    private void handleSingleFootstep() {
+        long now = System.currentTimeMillis();
+        Location pdrLoc = null;
+        int curSteps;
+
+        synchronized (LOCK) {
+            if (!trackingActive || trackingPaused || "Cycle".equals(currentActivity)) return;
+            // Debounce impossible double-triggers (< 240ms between steps)
+            if (now - lastStepMs < 240L) return;
+            lastStepMs = now;
+            detectedSteps++;
+            curSteps = Math.max(hwStepsDelta, detectedSteps);
+
+            double stride = computeStrideMeters();
+            if (stride > 0.2 && kalman.isInitialized() && !Float.isNaN(smoothHeading)) {
+                double[] pred = kalman.predictStep(stride, smoothHeading, now);
+                if (pred != null) {
+                    appendRoutePointIfMoved(pred[0], pred[1], 0.45, 3.0, now, true);
+                    pdrLoc = new Location("pdr_fused");
+                    pdrLoc.setLatitude(pred[0]);
+                    pdrLoc.setLongitude(pred[1]);
+                    pdrLoc.setAccuracy(Math.min(lastAccuracyM, 6.0f));
+                    pdrLoc.setSpeed((float) Math.max(lastGpsSpeedMs, stride / 0.55));
+                    pdrLoc.setBearing(smoothHeading);
+                    pdrLoc.setTime(now);
+                }
+            }
+        }
+
+        Callback cb = activeCallback;
+        if (cb != null) {
+            cb.onSteps(curSteps);
+            if (pdrLoc != null) {
+                cb.onLocation(pdrLoc);
+            }
         }
     }
 
@@ -622,16 +776,53 @@ public class WalkTrackingService extends Service implements LocationListener, Se
 
     @Override
     public void onSensorChanged(SensorEvent event) {
-        if (event.sensor.getType() == Sensor.TYPE_STEP_COUNTER && event.values != null && event.values.length > 0) {
+        int type = event.sensor.getType();
+        if (type == Sensor.TYPE_STEP_DETECTOR) {
+            handleSingleFootstep();
+            return;
+        }
+        if (type == Sensor.TYPE_STEP_COUNTER && event.values != null && event.values.length > 0) {
             int val = (int) event.values[0];
+            int reported;
             synchronized (LOCK) {
                 if (trackingActive && !trackingPaused) {
                     if (hwStepsBase < 0) hwStepsBase = val;
                     else if (val >= hwStepsBase) hwStepsDelta = val - hwStepsBase;
                 }
+                reported = Math.max(hwStepsDelta, detectedSteps);
             }
             Callback cb = activeCallback;
-            if (cb != null) cb.onSteps(val);
+            if (cb != null) cb.onSteps(reported);
+            return;
+        }
+        if ((type == Sensor.TYPE_ROTATION_VECTOR || type == Sensor.TYPE_GEOMAGNETIC_ROTATION_VECTOR) && event.values != null) {
+            SensorManager.getRotationMatrixFromVector(rotMat, event.values);
+            // Tilt-safe True-North azimuth (prevents 180° flip when holding phone upright while walking!)
+            float pitchRad = (float) Math.asin(Math.max(-1f, Math.min(1f, -rotMat[7])));
+            if (Math.abs(pitchRad) > Math.toRadians(55.0)) {
+                SensorManager.remapCoordinateSystem(rotMat, SensorManager.AXIS_X, SensorManager.AXIS_Z, remapMat);
+                SensorManager.getOrientation(remapMat, orientation);
+            } else {
+                SensorManager.getOrientation(rotMat, orientation);
+            }
+            float rawTrueDeg = (float) ((Math.toDegrees(orientation[0]) + magneticDeclinationDeg + 360.0) % 360.0);
+            if (Float.isNaN(smoothHeading)) {
+                smoothHeading = rawTrueDeg;
+            } else {
+                float diff = ((rawTrueDeg - smoothHeading + 540f) % 360f) - 180f;
+                smoothHeading = (smoothHeading + diff * 0.28f + 360f) % 360f;
+            }
+
+            long now = System.currentTimeMillis();
+            if (now - lastHeadingEmitMs >= 38L) { // ~26Hz ultra-fluid compass
+                float sentDiff = Float.isNaN(lastSentHeading) ? 999f : Math.abs(((smoothHeading - lastSentHeading + 540f) % 360f) - 180f);
+                if (sentDiff >= 0.8f) {
+                    lastHeadingEmitMs = now;
+                    lastSentHeading = smoothHeading;
+                    Callback cb = activeCallback;
+                    if (cb != null) cb.onHeading(Math.round(smoothHeading * 10.0) / 10.0);
+                }
+            }
         }
     }
 

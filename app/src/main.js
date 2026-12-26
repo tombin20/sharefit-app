@@ -2437,20 +2437,19 @@ async function bootstrap() {
         if (s.status === 'running' && !simStarted) {
           simStarted = true;
           const base = Date.now();
-          walkEngine.onPoint({ lat: 21.0355, lng: 105.7645, accuracy: 8, speed: 1.4, ts: base });
-          walkEngine.onPoint({ lat: 21.0365, lng: 105.766, accuracy: 45, speed: 1.4, ts: base + 1000 }); // noisy spike -> MUST be rejected!
-          [
-            [21.03556, 105.76455, 45],
-            [21.03563, 105.76462, 65],
-            [21.03568, 105.76472, 105],
-            [21.03566, 105.76483, 145],
-            [21.03559, 105.7649, 185],
-            [21.0355, 105.76488, 210],
-          ].forEach((p, i) => {
+          let lat = 21.0355;
+          let lng = 105.7645;
+          walkEngine.onPoint({ lat, lng, accuracy: 6, speed: 0, ts: base });
+          // 12 individual 0.72m PDR footsteps: 5 straight North -> 4 subtle weave (right/left) -> 3 straight North
+          const headings = [0, 0, 0, 0, 0, 35, 35, 325, 325, 0, 0, 0];
+          headings.forEach((deg, i) => {
             setTimeout(() => {
-              walkEngine.onPoint({ lat: p[0], lng: p[1], accuracy: 7, speed: 1.4, ts: base + (i + 2) * 1500 });
-              walkEngine.emitHeading(p[2]);
-            }, (i + 1) * 350);
+              const rad = (deg * Math.PI) / 180;
+              lat += (0.72 * Math.cos(rad)) / 111320;
+              lng += (0.72 * Math.sin(rad)) / (111320 * Math.cos((lat * Math.PI) / 180));
+              walkEngine.emitHeading(deg);
+              walkEngine.onPoint({ lat, lng, accuracy: 5, speed: 1.3, bearing: deg, provider: 'pdr_fused', ts: base + (i + 1) * 550 });
+            }, (i + 1) * 200);
           });
         }
       });

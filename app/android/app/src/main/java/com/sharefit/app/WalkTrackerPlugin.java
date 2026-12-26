@@ -4,6 +4,7 @@ import android.Manifest;
 import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageManager;
+import android.hardware.GeomagneticField;
 import android.hardware.Sensor;
 import android.hardware.SensorEvent;
 import android.hardware.SensorEventListener;
@@ -26,6 +27,7 @@ import com.getcapacitor.annotation.CapacitorPlugin;
 import com.getcapacitor.annotation.Permission;
 import com.getcapacitor.annotation.PermissionCallback;
 import com.google.android.gms.location.FusedLocationProviderClient;
+import com.google.android.gms.location.Granularity;
 import com.google.android.gms.location.LocationCallback;
 import com.google.android.gms.location.LocationRequest;
 import com.google.android.gms.location.LocationResult;
@@ -63,15 +65,13 @@ public class WalkTrackerPlugin extends Plugin implements SensorEventListener {
     private LocationCallback previewLocCallback;
     private boolean previewLocRunning = false;
 
-    // Hardware fused compass (gyro + magnetometer + accelerometer)
+    // Preview hardware True-North compass (used only while idle; Service handles it during tracking!)
     private SensorManager sensorManager;
     private boolean compassRunning = false;
     private final float[] rotMat = new float[9];
+    private final float[] remapMat = new float[9];
     private final float[] orientation = new float[3];
-    private final float[] lastAccel = new float[3];
-    private final float[] lastMag = new float[3];
-    private boolean hasAccel = false;
-    private boolean hasMag = false;
+    private float previewDeclination = 0f;
     private float smoothHeading = Float.NaN;
     private float lastSentHeading = Float.NaN;
     private long lastHeadingEmitMs = 0L;
@@ -96,7 +96,16 @@ public class WalkTrackerPlugin extends Plugin implements SensorEventListener {
             public void onLocationResult(@NonNull LocationResult result) {
                 if (WalkTrackingService.isTrackingActive()) return;
                 Location loc = result.getLastLocation();
-                if (loc != null && (!loc.hasAccuracy() || loc.getAccuracy() <= 30f)) {
+                if (loc != null && (!loc.hasAccuracy() || loc.getAccuracy() <= 24f)) {
+                    try {
+                        GeomagneticField gf = new GeomagneticField(
+                            (float) loc.getLatitude(),
+                            (float) loc.getLongitude(),
+                            loc.hasAltitude() ? (float) loc.getAltitude() : 0f,
+                            System.currentTimeMillis()
+                        );
+                        previewDeclination = gf.getDeclination();
+                    } catch (Exception ignored) {}
                     notifyListeners("previewLocation", locToJson(loc));
                 }
             }
@@ -122,7 +131,15 @@ public class WalkTrackerPlugin extends Plugin implements SensorEventListener {
             public void onSteps(int totalSteps) {
                 JSObject ev = new JSObject();
                 ev.put("steps", totalSteps);
+                ev.put("direct", true);
                 notifyListeners("stepUpdate", ev);
+            }
+
+            @Override
+            public void onHeading(double headingDeg) {
+                JSObject ev = new JSObject();
+                ev.put("heading", headingDeg);
+                notifyListeners("headingUpdate", ev);
             }
 
             @Override
@@ -138,17 +155,21 @@ public class WalkTrackerPlugin extends Plugin implements SensorEventListener {
 
     @PluginMethod
     public void startPreview(PluginCall call) {
-        startCompassInternal();
-        if (hasLocationPerm() && !WalkTrackingService.isTrackingActive() && !previewLocRunning && previewFusedClient != null) {
-            try {
-                LocationRequest req = new LocationRequest.Builder(Priority.PRIORITY_HIGH_ACCURACY, 1000L)
-                    .setMinUpdateIntervalMillis(500L)
-                    .setMinUpdateDistanceMeters(0f)
-                    .build();
-                previewFusedClient.requestLocationUpdates(req, previewLocCallback, Looper.getMainLooper());
-                previewLocRunning = true;
-            } catch (SecurityException ignored) {
-            } catch (Exception ignored) {}
+        if (!WalkTrackingService.isTrackingActive()) {
+            startCompassInternal();
+            if (hasLocationPerm() && !previewLocRunning && previewFusedClient != null) {
+                try {
+                    LocationRequest req = new LocationRequest.Builder(Priority.PRIORITY_HIGH_ACCURACY, 750L)
+                        .setMinUpdateIntervalMillis(400L)
+                        .setMaxUpdateDelayMillis(0L)
+                        .setMinUpdateDistanceMeters(0f)
+                        .setGranularity(Granularity.GRANULARITY_FINE)
+                        .build();
+                    previewFusedClient.requestLocationUpdates(req, previewLocCallback, Looper.getMainLooper());
+                    previewLocRunning = true;
+                } catch (SecurityException ignored) {
+                } catch (Exception ignored) {}
+            }
         }
         call.resolve(new JSObject().put("started", true));
     }
@@ -156,9 +177,7 @@ public class WalkTrackerPlugin extends Plugin implements SensorEventListener {
     @PluginMethod
     public void stopPreview(PluginCall call) {
         stopPreviewInternal();
-        if (!WalkTrackingService.isTrackingActive()) {
-            stopCompassInternal();
-        }
+        stopCompassInternal();
         call.resolve(new JSObject().put("stopped", true));
     }
 
@@ -176,22 +195,9 @@ public class WalkTrackerPlugin extends Plugin implements SensorEventListener {
         sensorManager = (SensorManager) getContext().getSystemService(Context.SENSOR_SERVICE);
         if (sensorManager == null) return;
         Sensor rot = sensorManager.getDefaultSensor(Sensor.TYPE_ROTATION_VECTOR);
+        if (rot == null) rot = sensorManager.getDefaultSensor(Sensor.TYPE_GEOMAGNETIC_ROTATION_VECTOR);
         if (rot != null) {
-            sensorManager.registerListener(this, rot, SensorManager.SENSOR_DELAY_UI);
-            compassRunning = true;
-            return;
-        }
-        Sensor geoRot = sensorManager.getDefaultSensor(Sensor.TYPE_GEOMAGNETIC_ROTATION_VECTOR);
-        if (geoRot != null) {
-            sensorManager.registerListener(this, geoRot, SensorManager.SENSOR_DELAY_UI);
-            compassRunning = true;
-            return;
-        }
-        Sensor acc = sensorManager.getDefaultSensor(Sensor.TYPE_ACCELEROMETER);
-        Sensor mag = sensorManager.getDefaultSensor(Sensor.TYPE_MAGNETIC_FIELD);
-        if (acc != null && mag != null) {
-            sensorManager.registerListener(this, acc, SensorManager.SENSOR_DELAY_UI);
-            sensorManager.registerListener(this, mag, SensorManager.SENSOR_DELAY_UI);
+            sensorManager.registerListener(this, rot, SensorManager.SENSOR_DELAY_GAME);
             compassRunning = true;
         }
     }
@@ -209,42 +215,31 @@ public class WalkTrackerPlugin extends Plugin implements SensorEventListener {
 
     @Override
     public void onSensorChanged(SensorEvent event) {
-        float rawDeg = Float.NaN;
+        if (WalkTrackingService.isTrackingActive()) return; // Service owns compass during active tracking
         int type = event.sensor.getType();
-        if (type == Sensor.TYPE_ROTATION_VECTOR || type == Sensor.TYPE_GEOMAGNETIC_ROTATION_VECTOR) {
-            SensorManager.getRotationMatrixFromVector(rotMat, event.values);
-            SensorManager.getOrientation(rotMat, orientation);
-            rawDeg = (float) ((Math.toDegrees(orientation[0]) + 360.0) % 360.0);
-        } else if (type == Sensor.TYPE_ACCELEROMETER) {
-            System.arraycopy(event.values, 0, lastAccel, 0, 3);
-            hasAccel = true;
-            if (hasMag && SensorManager.getRotationMatrix(rotMat, null, lastAccel, lastMag)) {
-                SensorManager.getOrientation(rotMat, orientation);
-                rawDeg = (float) ((Math.toDegrees(orientation[0]) + 360.0) % 360.0);
-            }
-        } else if (type == Sensor.TYPE_MAGNETIC_FIELD) {
-            System.arraycopy(event.values, 0, lastMag, 0, 3);
-            hasMag = true;
-            if (hasAccel && SensorManager.getRotationMatrix(rotMat, null, lastAccel, lastMag)) {
-                SensorManager.getOrientation(rotMat, orientation);
-                rawDeg = (float) ((Math.toDegrees(orientation[0]) + 360.0) % 360.0);
-            }
-        }
+        if ((type != Sensor.TYPE_ROTATION_VECTOR && type != Sensor.TYPE_GEOMAGNETIC_ROTATION_VECTOR) || event.values == null) return;
 
-        if (Float.isNaN(rawDeg)) return;
-
-        // Circular exponential low-pass smoothing (zero wrap-around jump at 0/360!)
-        if (Float.isNaN(smoothHeading)) {
-            smoothHeading = rawDeg;
+        SensorManager.getRotationMatrixFromVector(rotMat, event.values);
+        float pitchRad = (float) Math.asin(Math.max(-1f, Math.min(1f, -rotMat[7])));
+        if (Math.abs(pitchRad) > Math.toRadians(55.0)) {
+            SensorManager.remapCoordinateSystem(rotMat, SensorManager.AXIS_X, SensorManager.AXIS_Z, remapMat);
+            SensorManager.getOrientation(remapMat, orientation);
         } else {
-            float diff = ((rawDeg - smoothHeading + 540f) % 360f) - 180f;
-            smoothHeading = (smoothHeading + diff * 0.25f + 360f) % 360f;
+            SensorManager.getOrientation(rotMat, orientation);
+        }
+        float rawTrueDeg = (float) ((Math.toDegrees(orientation[0]) + previewDeclination + 360.0) % 360.0);
+
+        if (Float.isNaN(smoothHeading)) {
+            smoothHeading = rawTrueDeg;
+        } else {
+            float diff = ((rawTrueDeg - smoothHeading + 540f) % 360f) - 180f;
+            smoothHeading = (smoothHeading + diff * 0.28f + 360f) % 360f;
         }
 
         long now = System.currentTimeMillis();
-        if (now - lastHeadingEmitMs < 45L) return; // ~22Hz silky smooth
+        if (now - lastHeadingEmitMs < 38L) return;
         float sentDiff = Float.isNaN(lastSentHeading) ? 999f : Math.abs(((smoothHeading - lastSentHeading + 540f) % 360f) - 180f);
-        if (sentDiff < 1.2f) return;
+        if (sentDiff < 0.8f) return;
 
         lastHeadingEmitMs = now;
         lastSentHeading = smoothHeading;
@@ -262,6 +257,10 @@ public class WalkTrackerPlugin extends Plugin implements SensorEventListener {
             requestPermissionForAlias("location", call, "locPermCallback");
             return;
         }
+        if (Build.VERSION.SDK_INT >= 29 && !hasActivityPerm()) {
+            requestPermissionForAlias("activity", call, "actPermCallback");
+            return;
+        }
         if (Build.VERSION.SDK_INT >= 33 && !hasNotifPerm()) {
             requestPermissionForAlias("notifications", call, "notifPermCallback");
             return;
@@ -274,12 +273,28 @@ public class WalkTrackerPlugin extends Plugin implements SensorEventListener {
     @PermissionCallback
     private void locPermCallback(PluginCall call) {
         boolean ok = getPermissionState("location") == PermissionState.GRANTED || hasLocationPerm();
+        if (ok && Build.VERSION.SDK_INT >= 29 && !hasActivityPerm()) {
+            requestPermissionForAlias("activity", call, "actPermCallback");
+            return;
+        }
         if (ok && Build.VERSION.SDK_INT >= 33 && !hasNotifPerm()) {
             requestPermissionForAlias("notifications", call, "notifPermCallback");
             return;
         }
         JSObject ret = new JSObject();
         ret.put("granted", ok);
+        call.resolve(ret);
+    }
+
+    @PermissionCallback
+    private void actPermCallback(PluginCall call) {
+        if (Build.VERSION.SDK_INT >= 33 && !hasNotifPerm()) {
+            requestPermissionForAlias("notifications", call, "notifPermCallback");
+            return;
+        }
+        JSObject ret = new JSObject();
+        ret.put("granted", hasLocationPerm());
+        ret.put("activity", hasActivityPerm());
         call.resolve(ret);
     }
 
@@ -294,6 +309,11 @@ public class WalkTrackerPlugin extends Plugin implements SensorEventListener {
     private boolean hasLocationPerm() {
         return ContextCompat.checkSelfPermission(getContext(), Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
             || ContextCompat.checkSelfPermission(getContext(), Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED;
+    }
+
+    private boolean hasActivityPerm() {
+        if (Build.VERSION.SDK_INT < 29) return true;
+        return ContextCompat.checkSelfPermission(getContext(), "android.permission.ACTIVITY_RECOGNITION") == PackageManager.PERMISSION_GRANTED;
     }
 
     private boolean hasNotifPerm() {
@@ -368,14 +388,16 @@ public class WalkTrackerPlugin extends Plugin implements SensorEventListener {
         }
         String activity = call.getString("activity", "Walk");
         boolean reset = call.getBoolean("reset", true);
+        Double heightCm = call.getDouble("heightCm");
         stopPreviewInternal();
-        startCompassInternal();
+        stopCompassInternal(); // Service runs True-North compass + step detector now!
         attachServiceCallback();
 
         Intent intent = new Intent(getContext(), WalkTrackingService.class);
         intent.setAction(WalkTrackingService.ACTION_START);
         intent.putExtra("activity", activity);
         intent.putExtra("reset", reset);
+        if (heightCm != null) intent.putExtra("heightCm", heightCm.doubleValue());
         Double initLat = call.getDouble("initLat");
         Double initLng = call.getDouble("initLng");
         Double initAcc = call.getDouble("initAcc");
@@ -390,9 +412,7 @@ public class WalkTrackerPlugin extends Plugin implements SensorEventListener {
             getContext().startService(intent);
         }
 
-        JSObject ret = new JSObject();
-        ret.put("started", true);
-        call.resolve(ret);
+        call.resolve(new JSObject().put("started", true));
     }
 
     @PluginMethod
@@ -429,9 +449,10 @@ public class WalkTrackerPlugin extends Plugin implements SensorEventListener {
         j.put("lat", l.getLatitude());
         j.put("lng", l.getLongitude());
         j.put("alt", l.hasAltitude() ? l.getAltitude() : 0.0);
-        j.put("accuracy", l.hasAccuracy() ? l.getAccuracy() : 20.0);
+        j.put("accuracy", l.hasAccuracy() ? l.getAccuracy() : 15.0);
         j.put("speed", l.hasSpeed() ? l.getSpeed() : 0.0);
         j.put("bearing", l.hasBearing() ? l.getBearing() : 0.0);
+        j.put("provider", l.getProvider() != null ? l.getProvider() : "fused");
         j.put("ts", l.getTime() > 0 ? l.getTime() : System.currentTimeMillis());
         return j;
     }

@@ -106,22 +106,18 @@ async function buildCleanVectorStyle(theme = 'dark') {
 
 const toLngLat = (pt) => [pt[1], pt[0]];
 
-// Chaikin corner-cutting subdivision so GPS polylines look like silky curved ribbons (MapMyWalk style!)
+// Gentle 1-pass Chaikin smoothing (0.82/0.18): keeps straight lines razor-straight AND preserves subtle 1-step weaves!
 function smoothRouteForDisplay(pts) {
   if (!pts || pts.length < 3) return pts || [];
-  let cur = pts;
-  for (let pass = 0; pass < 2; pass++) {
-    const next = [cur[0]];
-    for (let i = 0; i < cur.length - 1; i++) {
-      const a = cur[i],
-        b = cur[i + 1];
-      next.push([a[0] * 0.75 + b[0] * 0.25, a[1] * 0.75 + b[1] * 0.25]);
-      next.push([a[0] * 0.25 + b[0] * 0.75, a[1] * 0.25 + b[1] * 0.75]);
-    }
-    next.push(cur[cur.length - 1]);
-    cur = next;
+  const next = [pts[0]];
+  for (let i = 0; i < pts.length - 1; i++) {
+    const a = pts[i],
+      b = pts[i + 1];
+    next.push([a[0] * 0.82 + b[0] * 0.18, a[1] * 0.82 + b[1] * 0.18]);
+    next.push([a[0] * 0.18 + b[0] * 0.82, a[1] * 0.18 + b[1] * 0.82]);
   }
-  return cur;
+  next.push(pts[pts.length - 1]);
+  return next;
 }
 
 function routeToGeoJSON(routeLatLng, smooth = true) {
@@ -419,8 +415,8 @@ export async function mountLiveWalkMap(ctx) {
       const dLng = targetLngLat[0] - dispLngLat[0];
       const dLat = targetLngLat[1] - dispLngLat[1];
       const distSq = dLng * dLng + dLat * dLat;
-      if (distSq > 1e-13) {
-        const alpha = distSq > 1e-6 ? 1 : 1 - Math.exp(-dt * 5.8); // instant snap if >100m jump, silky glide otherwise
+      if (distSq > 1e-14) {
+        const alpha = distSq > 1e-6 ? 1 : 1 - Math.exp(-dt * 11.0); // snappy ~180ms glide per single footstep!
         dispLngLat = [dispLngLat[0] + dLng * alpha, dispLngLat[1] + dLat * alpha];
         liveMarker.setLngLat(dispLngLat);
         if (followUser && !liveMap.isMoving()) {

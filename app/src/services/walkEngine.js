@@ -61,7 +61,7 @@ function computeStrideMeters(activity, speedKmh, heightCm = 168) {
   return hM * 0.39;
 }
 
-export function simplifyRoute(points, epsilon = 0.000032) {
+export function simplifyRoute(points, epsilon = 0.0000065) {
   if (!points || points.length <= 2) return points || [];
   const sqDist = (p, a, b) => {
     let x = a[0],
@@ -428,8 +428,13 @@ class WalkEngine {
       this.nativeStepSub = await WalkTrackerNative.addListener('stepUpdate', (ev) => {
         if (this.status !== 'running') return;
         if (typeof ev.steps === 'number') {
-          if (this.hwStepsBase == null) this.hwStepsBase = ev.steps;
-          else if (ev.steps >= this.hwStepsBase) this.hwStepsDelta = ev.steps - this.hwStepsBase;
+          if (ev.direct) {
+            if (ev.steps > this.hwStepsDelta) this.hwStepsDelta = ev.steps;
+            this.emit();
+          } else {
+            if (this.hwStepsBase == null) this.hwStepsBase = ev.steps;
+            else if (ev.steps >= this.hwStepsBase) this.hwStepsDelta = ev.steps - this.hwStepsBase;
+          }
         }
       });
     }
@@ -516,6 +521,7 @@ class WalkEngine {
         await WalkTrackerNative.startTracking({
           activity: this.activity,
           reset: true,
+          heightCm: this.heightCm,
           initLat: posFresh ? this.currentPos.lat : undefined,
           initLng: posFresh ? this.currentPos.lng : undefined,
           initAcc: posFresh ? this.currentPos.accuracy : undefined,
@@ -602,16 +608,18 @@ class WalkEngine {
       return;
     }
 
-    const dtSec = Math.max(0.5, (ts - this.lastPoint.ts) / 1000);
+    const dtSec = Math.max(0.25, (ts - this.lastPoint.ts) / 1000);
     const dKm = haversineKm(this.lastPoint.lat, this.lastPoint.lng, pt.lat, pt.lng);
     const dMeters = dKm * 1000;
     const instSpeedKmh = (dKm / dtSec) * 3600;
     const maxAllowedSpeed = this.activity === 'Cycle' ? 65 : 25;
+    const isPdr = pt.provider === 'pdr_fused';
     const reportedMs = typeof pt.speed === 'number' && pt.speed > 0 ? pt.speed : 0;
-    const minMoveM = reportedMs < 0.5 ? 2.4 : 1.5;
+    // Sub-step 0.45m resolution for instant PDR footsteps & subtle weaves; strict 1.8m lock when stationary!
+    const minMoveM = isPdr ? 0.45 : reportedMs >= 0.5 ? 0.55 : 1.8;
 
-    if (dMeters < minMoveM || dMeters > 80 || instSpeedKmh > maxAllowedSpeed) {
-      if (dMeters < 1.5 && dtSec > 3) this.speedKmh = 0;
+    if (dMeters < minMoveM || dMeters > 75 || (!isPdr && instSpeedKmh > maxAllowedSpeed)) {
+      if (dMeters < 0.8 && dtSec > 3) this.speedKmh = 0;
       this.emit();
       return;
     }
