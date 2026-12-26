@@ -106,8 +106,27 @@ async function buildCleanVectorStyle(theme = 'dark') {
 
 const toLngLat = (pt) => [pt[1], pt[0]];
 
-function routeToGeoJSON(routeLatLng) {
-  const coords = (routeLatLng || []).map(toLngLat);
+// Chaikin corner-cutting subdivision so GPS polylines look like silky curved ribbons (MapMyWalk style!)
+function smoothRouteForDisplay(pts) {
+  if (!pts || pts.length < 3) return pts || [];
+  let cur = pts;
+  for (let pass = 0; pass < 2; pass++) {
+    const next = [cur[0]];
+    for (let i = 0; i < cur.length - 1; i++) {
+      const a = cur[i],
+        b = cur[i + 1];
+      next.push([a[0] * 0.75 + b[0] * 0.25, a[1] * 0.75 + b[1] * 0.25]);
+      next.push([a[0] * 0.25 + b[0] * 0.75, a[1] * 0.25 + b[1] * 0.75]);
+    }
+    next.push(cur[cur.length - 1]);
+    cur = next;
+  }
+  return cur;
+}
+
+function routeToGeoJSON(routeLatLng, smooth = true) {
+  const src = smooth && routeLatLng && routeLatLng.length >= 3 ? smoothRouteForDisplay(routeLatLng) : routeLatLng || [];
+  const coords = src.map(toLngLat);
   return {
     type: 'Feature',
     geometry: {
@@ -122,6 +141,14 @@ let liveMarker = null;
 let liveMarkerEl = null;
 let liveStartMarker = null;
 let liveUnsub = null;
+let liveHeadingUnsub = null;
+let liveAnimRaf = 0;
+let dispLngLat = null;
+let targetLngLat = null;
+let dispHeading = 0;
+let targetHeading = 0;
+let latestRouteRef = [];
+let latestTrackingActive = false;
 let followUser = true;
 let showExpandedStats = false;
 
@@ -153,11 +180,22 @@ export function formatWalkDateVN(ts) {
 
 function createUserPuckEl(heading = 0) {
   const el = document.createElement('div');
-  el.style.cssText = 'position:relative;width:30px;height:30px;display:flex;align-items:center;justify-content:center;';
+  el.style.cssText = 'position:relative;width:44px;height:44px;display:flex;align-items:center;justify-content:center;pointer-events:none;';
   el.innerHTML = `
-    <div style="position:absolute;inset:-5px;border-radius:50%;background:rgba(56,189,248,0.28);"></div>
-    <div style="width:16px;height:16px;border-radius:50%;background:#38bdf8;border:3px solid #fff;box-shadow:0 0 14px #38bdf8;"></div>
-    <div class="puck-arrow" style="position:absolute;top:-5px;width:0;height:0;border-left:5px solid transparent;border-right:5px solid transparent;border-bottom:8px solid #38bdf8;transform-origin:5px 20px;transform:rotate(${Math.round(heading)}deg);"></div>
+    <div class="puck-rotor" style="position:absolute;inset:0;transform:rotate(${Math.round(heading)}deg);will-change:transform;">
+      <svg viewBox="0 0 44 44" width="44" height="44" style="display:block;overflow:visible">
+        <defs>
+          <radialGradient id="puckBeam" cx="50%" cy="50%" r="50%">
+            <stop offset="0%" stop-color="#38bdf8" stop-opacity="0.58"/>
+            <stop offset="100%" stop-color="#38bdf8" stop-opacity="0"/>
+          </radialGradient>
+        </defs>
+        <path d="M22 22 L8 -8 A32 32 0 0 1 36 -8 Z" fill="url(#puckBeam)"/>
+        <polygon points="22,1 16,13 22,10 28,13" fill="#38bdf8" stroke="#080c14" stroke-width="1.2" stroke-linejoin="round"/>
+      </svg>
+    </div>
+    <div style="position:absolute;width:28px;height:28px;border-radius:50%;background:rgba(56,189,248,0.22);"></div>
+    <div style="position:relative;width:16px;height:16px;border-radius:50%;background:#38bdf8;border:3px solid #ffffff;box-shadow:0 0 14px rgba(56,189,248,0.85);"></div>
   `;
   return el;
 }
@@ -346,9 +384,57 @@ export async function mountLiveWalkMap(ctx) {
   liveMap.on('dragstart', () => (followUser = false));
 
   if (snap.currentPos) {
-    liveMarkerEl = createUserPuckEl(snap.heading);
-    liveMarker = new maplibregl.Marker({ element: liveMarkerEl }).setLngLat([snap.currentPos.lng, snap.currentPos.lat]).addTo(liveMap);
+    dispLngLat = [snap.currentPos.lng, snap.currentPos.lat];
+    targetLngLat = [snap.currentPos.lng, snap.currentPos.lat];
+    dispHeading = snap.heading || 0;
+    targetHeading = snap.heading || 0;
+    liveMarkerEl = createUserPuckEl(dispHeading);
+    liveMarker = new maplibregl.Marker({ element: liveMarkerEl }).setLngLat(dispLngLat).addTo(liveMap);
   }
+  latestRouteRef = snap.route || [];
+  latestTrackingActive = snap.status !== 'idle';
+
+  // 22Hz native hardware compass -> silky 60fps puck cone rotation (zero DOM churn!)
+  liveHeadingUnsub = walkEngine.subscribeHeading((deg) => {
+    targetHeading = deg;
+  });
+
+  // 60fps smooth position glide + heading lerp + live-glued curved route tail!
+  let lastFrameMs = performance.now();
+  const animTick = (now) => {
+    if (!liveMap) return;
+    const dt = Math.min(0.1, Math.max(0.004, (now - lastFrameMs) / 1000));
+    lastFrameMs = now;
+
+    // 1) Smooth shortest-angle heading rotation
+    const hDiff = ((targetHeading - dispHeading + 540) % 360) - 180;
+    if (Math.abs(hDiff) > 0.15) {
+      dispHeading = (dispHeading + hDiff * (1 - Math.exp(-dt * 15)) + 360) % 360;
+      const rotor = liveMarkerEl?.querySelector('.puck-rotor');
+      if (rotor) rotor.style.transform = `rotate(${dispHeading.toFixed(1)}deg)`;
+    }
+
+    // 2) Smooth position glide + live-attached route tail + camera follow
+    if (targetLngLat && dispLngLat && liveMarker) {
+      const dLng = targetLngLat[0] - dispLngLat[0];
+      const dLat = targetLngLat[1] - dispLngLat[1];
+      const distSq = dLng * dLng + dLat * dLat;
+      if (distSq > 1e-13) {
+        const alpha = distSq > 1e-6 ? 1 : 1 - Math.exp(-dt * 5.8); // instant snap if >100m jump, silky glide otherwise
+        dispLngLat = [dispLngLat[0] + dLng * alpha, dispLngLat[1] + dLat * alpha];
+        liveMarker.setLngLat(dispLngLat);
+        if (followUser && !liveMap.isMoving()) {
+          liveMap.jumpTo({ center: dispLngLat });
+        }
+        // Keep the neon route tail glued straight into the center of the blue puck!
+        if (latestTrackingActive && latestRouteRef.length >= 1 && liveMap.isStyleLoaded()) {
+          ensureRouteLayers(liveMap, [...latestRouteRef, [dispLngLat[1], dispLngLat[0]]]);
+        }
+      }
+    }
+    liveAnimRaf = requestAnimationFrame(animTick);
+  };
+  liveAnimRaf = requestAnimationFrame(animTick);
 
   document.getElementById('walk-cfg-btn')?.addEventListener('click', () => openWalkSettingsModal(ctx));
   document.getElementById('walk-recenter')?.addEventListener('click', () => {
@@ -491,20 +577,22 @@ export async function mountLiveWalkMap(ctx) {
 
     if (liveMap && s.currentPos) {
       const lngLat = [s.currentPos.lng, s.currentPos.lat];
+      targetLngLat = lngLat;
+      targetHeading = s.heading || targetHeading;
       if (!liveMarker) {
-        liveMarkerEl = createUserPuckEl(s.heading);
-        liveMarker = new maplibregl.Marker({ element: liveMarkerEl }).setLngLat(lngLat).addTo(liveMap);
-        liveMap.flyTo({ center: lngLat, zoom: 16.5 });
-      } else {
-        liveMarker.setLngLat(lngLat);
-        const ar = liveMarkerEl?.querySelector('.puck-arrow');
-        if (ar) ar.style.transform = `rotate(${Math.round(s.heading)}deg)`;
+        dispLngLat = [...lngLat];
+        dispHeading = targetHeading;
+        liveMarkerEl = createUserPuckEl(dispHeading);
+        liveMarker = new maplibregl.Marker({ element: liveMarkerEl }).setLngLat(dispLngLat).addTo(liveMap);
+        liveMap.flyTo({ center: dispLngLat, zoom: 16.6, duration: 500 });
       }
-      if (followUser) liveMap.easeTo({ center: lngLat, duration: 400 });
     }
+    latestRouteRef = s.route || [];
+    latestTrackingActive = s.status !== 'idle';
     if (liveMap && liveMap.isStyleLoaded() && s.route) {
-      ensureRouteLayers(liveMap, s.route);
-      if (s.status !== 'idle' && s.route.length >= 1) {
+      const renderPts = latestTrackingActive && dispLngLat && s.route.length >= 1 ? [...s.route, [dispLngLat[1], dispLngLat[0]]] : s.route;
+      ensureRouteLayers(liveMap, renderPts);
+      if (latestTrackingActive && s.route.length >= 1) {
         if (!liveStartMarker) {
           liveStartMarker = new maplibregl.Marker({ element: createPinEl('#34d399', 'Bắt đầu') })
             .setLngLat(toLngLat(s.route[0]))
@@ -554,9 +642,15 @@ function bindWalkActionButtons(ctx) {
 }
 
 export function unmountLiveWalkMap() {
+  cancelAnimationFrame(liveAnimRaf);
+  liveAnimRaf = 0;
   if (liveUnsub) {
     liveUnsub();
     liveUnsub = null;
+  }
+  if (liveHeadingUnsub) {
+    liveHeadingUnsub();
+    liveHeadingUnsub = null;
   }
   walkEngine.stopPreviewGps();
   if (liveMap) {
@@ -565,6 +659,8 @@ export function unmountLiveWalkMap() {
     liveMarker = null;
     liveMarkerEl = null;
     liveStartMarker = null;
+    dispLngLat = null;
+    targetLngLat = null;
   }
 }
 

@@ -2431,6 +2431,30 @@ async function bootstrap() {
       return { ok: true };
     };
     S.sel = td;
+    if (new URLSearchParams(location.search).get('__qa_sim') === '1') {
+      let simStarted = false;
+      walkEngine.subscribe((s) => {
+        if (s.status === 'running' && !simStarted) {
+          simStarted = true;
+          const base = Date.now();
+          walkEngine.onPoint({ lat: 21.0355, lng: 105.7645, accuracy: 8, speed: 1.4, ts: base });
+          walkEngine.onPoint({ lat: 21.0365, lng: 105.766, accuracy: 45, speed: 1.4, ts: base + 1000 }); // noisy spike -> MUST be rejected!
+          [
+            [21.03556, 105.76455, 45],
+            [21.03563, 105.76462, 65],
+            [21.03568, 105.76472, 105],
+            [21.03566, 105.76483, 145],
+            [21.03559, 105.7649, 185],
+            [21.0355, 105.76488, 210],
+          ].forEach((p, i) => {
+            setTimeout(() => {
+              walkEngine.onPoint({ lat: p[0], lng: p[1], accuracy: 7, speed: 1.4, ts: base + (i + 2) * 1500 });
+              walkEngine.emitHeading(p[2]);
+            }, (i + 1) * 350);
+          });
+        }
+      });
+    }
     render();
     return;
   }

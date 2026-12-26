@@ -87,7 +87,7 @@ jobs:
           REPO: ${{ github.repository }}
           INPUT_NOTES: ${{ github.event.inputs.release_notes }}
         run: |
-          DEFAULT_NOTES="ShareFit v2.5.0: Thông báo trực tiếp trên màn hình khoá hiển thị Thời gian & Quãng đường GPS (chạy ngầm kể cả khi vuốt tắt app, bấm thông báo mở thẳng bản đồ lộ trình), ghim rõ điểm Bắt đầu & Kết thúc trên đường đi, và tuỳ chọn nhập số ml nước bất kỳ / lưu nhiều bình nước chọn nhanh!"
+          DEFAULT_NOTES="ShareFit v2.6.0 Ultra-Smooth GPS & Live Compass: Nâng cấp lên Google FusedLocationProviderClient + bộ lọc Kalman 2D (triệt tiêu hoàn toàn lỗi nhảy GPS giật cục & nhảy 0,02km lúc mới bật), la bàn phần cứng 22Hz xoay mũi tên & tia hướng tức thì theo hướng quay điện thoại, nội suy 60fps mượt mà cho chấm xanh + camera + đường cong lộ trình liền mạch!"
           export NOTES="${INPUT_NOTES:-$DEFAULT_NOTES}"
           APK_SRC=$(find app/android/app/build/outputs/apk/release -name "*.apk" | head -n 1)
           APK_NAME="ShareFit-v${VER}.apk"
@@ -99,7 +99,7 @@ jobs:
             const repo = process.env.REPO;
             const meta = {
               version: ver,
-              minNativeVersion: 20500,
+              minNativeVersion: 20600,
               schemaVersion: 4,
               notes: process.env.NOTES,
               bundleUrl: 'https://github.com/' + repo + '/releases/download/' + tag + '/web-bundle.zip',

@@ -23,8 +23,16 @@ import android.os.IBinder;
 import android.os.Looper;
 import android.os.PowerManager;
 
+import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 import androidx.core.app.NotificationCompat;
+
+import com.google.android.gms.location.FusedLocationProviderClient;
+import com.google.android.gms.location.LocationCallback;
+import com.google.android.gms.location.LocationRequest;
+import com.google.android.gms.location.LocationResult;
+import com.google.android.gms.location.LocationServices;
+import com.google.android.gms.location.Priority;
 
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -57,7 +65,47 @@ public class WalkTrackingService extends Service implements LocationListener, Se
         activeCallback = cb;
     }
 
-    // Authoritative static session state so Plugin can read it anytime (even right after app restart)
+    /**
+     * Lightweight 2D Kalman position filter tuned for pedestrian/running GPS.
+     * Eliminates multipath zig-zags while staying responsive around corners.
+     */
+    private static class KalmanFilter2D {
+        private double lat = Double.NaN;
+        private double lng = Double.NaN;
+        private double variance = -1.0; // m^2
+        private long lastTs = 0L;
+
+        void reset() {
+            lat = Double.NaN;
+            lng = Double.NaN;
+            variance = -1.0;
+            lastTs = 0L;
+        }
+
+        double[] filter(double measLat, double measLng, float accuracyM, float speedMs, long tsMs) {
+            float acc = Math.max(3.0f, accuracyM);
+            if (variance < 0.0) {
+                lat = measLat;
+                lng = measLng;
+                variance = acc * acc;
+                lastTs = tsMs;
+                return new double[]{lat, lng};
+            }
+            long dtMs = Math.max(0L, tsMs - lastTs);
+            if (dtMs > 0L) {
+                // Adaptive process noise: low when nearly stationary, higher when moving briskly
+                double qSpeed = Math.max(1.2, Math.min(8.0, speedMs > 0.6f ? speedMs * 1.4 : 1.2));
+                variance += (dtMs / 1000.0) * qSpeed * qSpeed;
+                lastTs = tsMs;
+            }
+            double k = variance / (variance + acc * acc);
+            lat += k * (measLat - lat);
+            lng += k * (measLng - lng);
+            variance = (1.0 - k) * variance;
+            return new double[]{lat, lng};
+        }
+    }
+
     private static final Object LOCK = new Object();
     private static volatile boolean trackingActive = false;
     private static volatile boolean trackingPaused = false;
@@ -73,8 +121,11 @@ public class WalkTrackingService extends Service implements LocationListener, Se
     private static volatile double lastAlt = Double.NaN;
     private static volatile long lastLocMs = 0L;
     private static final List<double[]> routePoints = new ArrayList<>();
+    private static final KalmanFilter2D kalman = new KalmanFilter2D();
 
-    private LocationManager locationManager;
+    private FusedLocationProviderClient fusedClient;
+    private LocationCallback fusedCallback;
+    private LocationManager fallbackLocManager;
     private SensorManager sensorManager;
     private PowerManager.WakeLock wakeLock;
     private NotificationManager notifManager;
@@ -156,6 +207,7 @@ public class WalkTrackingService extends Service implements LocationListener, Se
             totalElevGainM = o.optDouble("elevGain", 0.0);
             hwStepsDelta = o.optInt("hwStepsDelta", 0);
             routePoints.clear();
+            kalman.reset();
             JSONArray arr = o.optJSONArray("route");
             if (arr != null) {
                 for (int i = 0; i < arr.length(); i++) {
@@ -199,6 +251,7 @@ public class WalkTrackingService extends Service implements LocationListener, Se
             lastAlt = Double.NaN;
             lastLocMs = 0L;
             routePoints.clear();
+            kalman.reset();
         }
         if (ctx != null) {
             ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().remove(KEY_STATE).apply();
@@ -210,6 +263,15 @@ public class WalkTrackingService extends Service implements LocationListener, Se
         super.onCreate();
         notifManager = (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
         tickHandler = new Handler(Looper.getMainLooper());
+        fusedClient = LocationServices.getFusedLocationProviderClient(this);
+        fusedCallback = new LocationCallback() {
+            @Override
+            public void onLocationResult(@NonNull LocationResult result) {
+                for (Location loc : result.getLocations()) {
+                    if (loc != null) handleRawLocation(loc);
+                }
+            }
+        };
         createChannel();
     }
 
@@ -257,10 +319,8 @@ public class WalkTrackingService extends Service implements LocationListener, Se
             return START_STICKY;
         }
 
-        // Start or restore active session
         synchronized (LOCK) {
             if (intent == null) {
-                // System restarted START_STICKY service after process eviction
                 restorePersistedIfAny(this);
                 if (!trackingActive) {
                     stopSelf();
@@ -284,10 +344,14 @@ public class WalkTrackingService extends Service implements LocationListener, Se
                     lastAlt = Double.NaN;
                     lastLocMs = 0L;
                     routePoints.clear();
+                    kalman.reset();
+                    // Only seed start point if it is a fresh high-accuracy fix!
                     double initLat = intent.getDoubleExtra("initLat", Double.NaN);
                     double initLng = intent.getDoubleExtra("initLng", Double.NaN);
-                    if (!Double.isNaN(initLat) && !Double.isNaN(initLng)) {
-                        routePoints.add(new double[]{round5(initLat), round5(initLng)});
+                    float initAcc = intent.getFloatExtra("initAcc", 99f);
+                    if (!Double.isNaN(initLat) && !Double.isNaN(initLng) && initAcc <= 16f) {
+                        kalman.filter(initLat, initLng, initAcc, 0f, startedAtMs);
+                        routePoints.add(new double[]{round6(initLat), round6(initLng)});
                         lastLat = initLat;
                         lastLng = initLng;
                         lastLocMs = startedAtMs;
@@ -314,7 +378,6 @@ public class WalkTrackingService extends Service implements LocationListener, Se
 
     @Override
     public void onTaskRemoved(Intent rootIntent) {
-        // Keep foreground GPS tracking & notification alive even if user swipes the app away!
         if (trackingActive) {
             persistState(this);
             updateNotification();
@@ -426,23 +489,32 @@ public class WalkTrackingService extends Service implements LocationListener, Se
     }
 
     private void startSensors() {
-        if (locationManager == null) {
-            locationManager = (LocationManager) getSystemService(Context.LOCATION_SERVICE);
-        }
-        if (locationManager != null) {
+        boolean fusedStarted = false;
+        if (fusedClient != null) {
             try {
-                locationManager.removeUpdates(this);
+                fusedClient.removeLocationUpdates(fusedCallback);
+                LocationRequest req = new LocationRequest.Builder(Priority.PRIORITY_HIGH_ACCURACY, 1000L)
+                    .setMinUpdateIntervalMillis(500L)
+                    .setMinUpdateDistanceMeters(0f)
+                    .setWaitForAccurateLocation(false)
+                    .build();
+                fusedClient.requestLocationUpdates(req, fusedCallback, Looper.getMainLooper());
+                fusedStarted = true;
+            } catch (SecurityException ignored) {
             } catch (Exception ignored) {}
-            try {
-                if (locationManager.isProviderEnabled(LocationManager.GPS_PROVIDER)) {
-                    locationManager.requestLocationUpdates(LocationManager.GPS_PROVIDER, 1500L, 1.5f, this);
-                }
-            } catch (SecurityException ignored) {}
-            try {
-                if (locationManager.isProviderEnabled(LocationManager.NETWORK_PROVIDER)) {
-                    locationManager.requestLocationUpdates(LocationManager.NETWORK_PROVIDER, 4000L, 5.0f, this);
-                }
-            } catch (SecurityException ignored) {}
+        }
+
+        // Fallback to GPS_PROVIDER ONLY (NEVER NETWORK_PROVIDER which causes 20m jumps!)
+        if (!fusedStarted) {
+            fallbackLocManager = (LocationManager) getSystemService(Context.LOCATION_SERVICE);
+            if (fallbackLocManager != null) {
+                try {
+                    fallbackLocManager.removeUpdates(this);
+                    if (fallbackLocManager.isProviderEnabled(LocationManager.GPS_PROVIDER)) {
+                        fallbackLocManager.requestLocationUpdates(LocationManager.GPS_PROVIDER, 1000L, 1.0f, this);
+                    }
+                } catch (SecurityException ignored) {}
+            }
         }
 
         if (sensorManager == null) {
@@ -469,46 +541,56 @@ public class WalkTrackingService extends Service implements LocationListener, Se
         return 2 * R * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
     }
 
-    private static double round5(double v) {
-        return Math.round(v * 100000.0) / 100000.0;
+    private static double round6(double v) {
+        return Math.round(v * 1000000.0) / 1000000.0;
     }
 
-    @Override
-    public void onLocationChanged(Location location) {
-        if (location == null) return;
-        double lat = location.getLatitude();
-        double lng = location.getLongitude();
-        float acc = location.hasAccuracy() ? location.getAccuracy() : 20f;
-        long now = location.getTime() > 0 ? location.getTime() : System.currentTimeMillis();
+    private void handleRawLocation(Location raw) {
+        float acc = raw.hasAccuracy() ? raw.getAccuracy() : 25f;
+        // Strictly reject coarse/noisy fixes (>24m) so the puck & route NEVER teleport!
+        if (acc > 24f) return;
 
+        long now = raw.getTime() > 0 ? raw.getTime() : System.currentTimeMillis();
+        float spdMs = raw.hasSpeed() ? raw.getSpeed() : 0f;
+
+        Location smoothLoc = new Location(raw);
         synchronized (LOCK) {
-            if (trackingActive && !trackingPaused && acc <= 45f) {
+            double[] f = kalman.filter(raw.getLatitude(), raw.getLongitude(), acc, spdMs, now);
+            double lat = f[0];
+            double lng = f[1];
+            smoothLoc.setLatitude(lat);
+            smoothLoc.setLongitude(lng);
+
+            if (trackingActive && !trackingPaused) {
                 if (Double.isNaN(lastLat)) {
                     lastLat = lat;
                     lastLng = lng;
                     lastLocMs = now;
-                    if (location.hasAltitude()) lastAlt = location.getAltitude();
+                    if (raw.hasAltitude()) lastAlt = raw.getAltitude();
                     if (routePoints.isEmpty()) {
-                        routePoints.add(new double[]{round5(lat), round5(lng)});
+                        routePoints.add(new double[]{round6(lat), round6(lng)});
                     }
                 } else {
                     double dKm = haversineKm(lastLat, lastLng, lat, lng);
+                    double dMeters = dKm * 1000.0;
                     double dtSec = Math.max(0.5, (now - lastLocMs) / 1000.0);
                     double spdKmh = (dKm / dtSec) * 3600.0;
-                    double maxSpd = "Cycle".equals(currentActivity) ? 65.0 : 28.0;
+                    double maxSpd = "Cycle".equals(currentActivity) ? 65.0 : 25.0;
 
-                    if (dKm >= 0.0025 && dKm <= 0.35 && spdKmh <= maxSpd) {
+                    // Suppress micro-drift while standing still (< 1.8m when speed < 0.5 m/s)
+                    double minMoveM = (spdMs < 0.5f) ? 2.4 : 1.5;
+                    if (dMeters >= minMoveM && dMeters <= 80.0 && spdKmh <= maxSpd) {
                         totalDistanceKm += dKm;
-                        if (location.hasAltitude()) {
-                            double alt = location.getAltitude();
+                        if (raw.hasAltitude()) {
+                            double alt = raw.getAltitude();
                             if (!Double.isNaN(lastAlt)) {
                                 double da = alt - lastAlt;
-                                if (da > 1.0 && da < 25.0) totalElevGainM += da;
+                                if (da > 1.2 && da < 20.0) totalElevGainM += da;
                             }
                             lastAlt = alt;
                         }
-                        if (routePoints.size() < 4000) {
-                            routePoints.add(new double[]{round5(lat), round5(lng)});
+                        if (routePoints.size() < 5000) {
+                            routePoints.add(new double[]{round6(lat), round6(lng)});
                         }
                         lastLat = lat;
                         lastLng = lng;
@@ -520,18 +602,23 @@ public class WalkTrackingService extends Service implements LocationListener, Se
 
         Callback cb = activeCallback;
         if (cb != null) {
-            cb.onLocation(location);
+            cb.onLocation(smoothLoc);
         }
+    }
+
+    @Override
+    public void onLocationChanged(@NonNull Location location) {
+        handleRawLocation(location);
     }
 
     @Override
     public void onStatusChanged(String provider, int status, Bundle extras) {}
 
     @Override
-    public void onProviderEnabled(String provider) {}
+    public void onProviderEnabled(@NonNull String provider) {}
 
     @Override
-    public void onProviderDisabled(String provider) {}
+    public void onProviderDisabled(@NonNull String provider) {}
 
     @Override
     public void onSensorChanged(SensorEvent event) {
@@ -554,9 +641,14 @@ public class WalkTrackingService extends Service implements LocationListener, Se
     @Override
     public void onDestroy() {
         stopTicker();
-        if (locationManager != null) {
+        if (fusedClient != null && fusedCallback != null) {
             try {
-                locationManager.removeUpdates(this);
+                fusedClient.removeLocationUpdates(fusedCallback);
+            } catch (Exception ignored) {}
+        }
+        if (fallbackLocManager != null) {
+            try {
+                fallbackLocManager.removeUpdates(this);
             } catch (Exception ignored) {}
         }
         if (sensorManager != null) {

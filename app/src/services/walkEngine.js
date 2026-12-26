@@ -162,6 +162,11 @@ class WalkEngine {
     this.heightCm = 168;
 
     this.listeners = new Set();
+    this.headingListeners = new Set();
+    this.lastCompassMs = 0;
+    this.nativePreviewSub = null;
+    this.nativeHeadingSub = null;
+    this.nativeStateSub = null;
     this.timerId = null;
     this.watchId = null;
     this.nativeLocSub = null;
@@ -179,6 +184,20 @@ class WalkEngine {
     this.listeners.forEach((fn) => {
       try {
         fn(snap);
+      } catch (e) {}
+    });
+  }
+
+  subscribeHeading(fn) {
+    this.headingListeners.add(fn);
+    return () => this.headingListeners.delete(fn);
+  }
+
+  emitHeading(deg) {
+    this.heading = deg;
+    this.headingListeners.forEach((fn) => {
+      try {
+        fn(deg);
       } catch (e) {}
     });
   }
@@ -218,31 +237,61 @@ class WalkEngine {
     };
   }
 
+  async attachCompassListener() {
+    if (!Capacitor.isNativePlatform()) return;
+    if (!this.nativeHeadingSub) {
+      this.nativeHeadingSub = await WalkTrackerNative.addListener('headingUpdate', (ev) => {
+        if (typeof ev?.heading === 'number' && isFinite(ev.heading)) {
+          this.lastCompassMs = Date.now();
+          this.emitHeading(ev.heading);
+        }
+      });
+    }
+  }
+
   async startPreviewGps() {
-    if (this.status !== 'idle') return;
     if (Capacitor.isNativePlatform()) {
       try {
         const perm = await WalkTrackerNative.requestPermissions();
         if (!perm?.granted) return;
-        const loc = await WalkTrackerNative.getCurrentPosition();
-        if (loc && loc.lat) {
-          this.currentPos = loc;
-          this.accuracy = loc.accuracy ?? 15;
-          this.heading = loc.bearing ?? 0;
-          this.emit();
+        await this.attachCompassListener();
+        if (this.status === 'idle') {
+          if (!this.nativePreviewSub) {
+            this.nativePreviewSub = await WalkTrackerNative.addListener('previewLocation', (loc) => {
+              if (this.status !== 'idle' || !loc || typeof loc.lat !== 'number') return;
+              const acc = typeof loc.accuracy === 'number' ? loc.accuracy : 20;
+              if (acc > 28) return;
+              this.currentPos = { lat: loc.lat, lng: loc.lng, alt: loc.alt || 0, accuracy: acc, ts: loc.ts || Date.now() };
+              this.accuracy = acc;
+              if (Date.now() - this.lastCompassMs > 3000 && typeof loc.bearing === 'number' && loc.bearing > 0) {
+                this.emitHeading(loc.bearing);
+              }
+              this.emit();
+            });
+          }
+          const loc = await WalkTrackerNative.getCurrentPosition();
+          if (loc && loc.lat && (loc.accuracy ?? 20) <= 30) {
+            this.currentPos = { ...loc, ts: loc.ts || Date.now() };
+            this.accuracy = loc.accuracy ?? 15;
+            this.emit();
+          }
+          await WalkTrackerNative.startPreview();
+        } else {
+          // Already actively tracking: ensure hardware compass is running for live arrow rotation!
+          await WalkTrackerNative.startPreview();
         }
       } catch (e) {}
-    } else if (navigator.geolocation) {
+    } else if (this.status === 'idle' && navigator.geolocation) {
       if (this.previewWatchId != null) return;
       this.previewWatchId = navigator.geolocation.watchPosition(
         (pos) => {
-          this.currentPos = { lat: pos.coords.latitude, lng: pos.coords.longitude, alt: pos.coords.altitude, accuracy: pos.coords.accuracy };
+          this.currentPos = { lat: pos.coords.latitude, lng: pos.coords.longitude, alt: pos.coords.altitude, accuracy: pos.coords.accuracy, ts: Date.now() };
           this.accuracy = pos.coords.accuracy ?? 20;
-          if (pos.coords.heading != null && !isNaN(pos.coords.heading)) this.heading = pos.coords.heading;
+          if (pos.coords.heading != null && !isNaN(pos.coords.heading)) this.emitHeading(pos.coords.heading);
           this.emit();
         },
         () => {},
-        { enableHighAccuracy: true, maximumAge: 5000, timeout: 15000 }
+        { enableHighAccuracy: true, maximumAge: 3000, timeout: 15000 }
       );
     }
   }
@@ -251,6 +300,15 @@ class WalkEngine {
     if (this.previewWatchId != null && navigator.geolocation) {
       navigator.geolocation.clearWatch(this.previewWatchId);
       this.previewWatchId = null;
+    }
+    if (this.nativePreviewSub) {
+      try {
+        this.nativePreviewSub.remove();
+      } catch (e) {}
+      this.nativePreviewSub = null;
+    }
+    if (Capacitor.isNativePlatform()) {
+      WalkTrackerNative.stopPreview().catch(() => {});
     }
   }
 
@@ -280,7 +338,9 @@ class WalkEngine {
     this.lastRefAlt = null;
     this.lastPoint = null;
 
-    if (this.currentPos) {
+    // Only seed start point from preview if it's a fresh, high-accuracy fix (prevents 0.02km jump at 0:00!)
+    const posFresh = this.currentPos && Date.now() - (this.currentPos.ts || 0) < 5000 && (this.currentPos.accuracy ?? 99) <= 16;
+    if (posFresh) {
       this.route.push([this.currentPos.lat, this.currentPos.lng]);
       this.lastPoint = { ...this.currentPos, ts: Date.now() };
       this.elevProfile.push([0, Math.round(this.currentPos.alt || 0), 0]);
@@ -451,11 +511,14 @@ class WalkEngine {
       try {
         await WalkTrackerNative.requestPermissions();
         await this.attachNativeListenersOnly();
+        await this.attachCompassListener();
+        const posFresh = this.currentPos && Date.now() - (this.currentPos.ts || 0) < 5000 && (this.currentPos.accuracy ?? 99) <= 16;
         await WalkTrackerNative.startTracking({
           activity: this.activity,
           reset: true,
-          initLat: this.currentPos?.lat,
-          initLng: this.currentPos?.lng,
+          initLat: posFresh ? this.currentPos.lat : undefined,
+          initLng: posFresh ? this.currentPos.lng : undefined,
+          initAcc: posFresh ? this.currentPos.accuracy : undefined,
         });
         return;
       } catch (e) {}
@@ -515,14 +578,18 @@ class WalkEngine {
     if (!pt || typeof pt.lat !== 'number' || typeof pt.lng !== 'number') return;
     const acc = typeof pt.accuracy === 'number' ? pt.accuracy : 15;
     this.accuracy = acc;
-    this.currentPos = { lat: pt.lat, lng: pt.lng, alt: pt.alt, accuracy: acc };
-    if (typeof pt.bearing === 'number' && !isNaN(pt.bearing) && pt.bearing >= 0) this.heading = pt.bearing;
-
-    if (this.status !== 'running' && this.status !== 'auto_paused') {
+    // Reject noisy GPS spikes (>24m) so blue puck & route never jump!
+    if (acc > 24) {
       this.emit();
       return;
     }
-    if (acc > 38) {
+    this.currentPos = { lat: pt.lat, lng: pt.lng, alt: pt.alt, accuracy: acc, ts: pt.ts || Date.now() };
+    // Only fall back to GPS movement bearing if hardware compass hasn't updated recently
+    if (Date.now() - this.lastCompassMs > 3000 && typeof pt.bearing === 'number' && !isNaN(pt.bearing) && pt.bearing > 0) {
+      this.emitHeading(pt.bearing);
+    }
+
+    if (this.status !== 'running' && this.status !== 'auto_paused') {
       this.emit();
       return;
     }
@@ -530,7 +597,7 @@ class WalkEngine {
     const ts = pt.ts || Date.now();
     if (!this.lastPoint) {
       this.lastPoint = { lat: pt.lat, lng: pt.lng, alt: pt.alt, ts };
-      this.route.push([pt.lat, pt.lng]);
+      if (!this.route.length) this.route.push([pt.lat, pt.lng]);
       this.emit();
       return;
     }
@@ -539,9 +606,11 @@ class WalkEngine {
     const dKm = haversineKm(this.lastPoint.lat, this.lastPoint.lng, pt.lat, pt.lng);
     const dMeters = dKm * 1000;
     const instSpeedKmh = (dKm / dtSec) * 3600;
-    const maxAllowedSpeed = this.activity === 'Cycle' ? 85 : 38;
+    const maxAllowedSpeed = this.activity === 'Cycle' ? 65 : 25;
+    const reportedMs = typeof pt.speed === 'number' && pt.speed > 0 ? pt.speed : 0;
+    const minMoveM = reportedMs < 0.5 ? 2.4 : 1.5;
 
-    if (dMeters < 2.2 || instSpeedKmh > maxAllowedSpeed) {
+    if (dMeters < minMoveM || dMeters > 80 || instSpeedKmh > maxAllowedSpeed) {
       if (dMeters < 1.5 && dtSec > 3) this.speedKmh = 0;
       this.emit();
       return;
