@@ -5,6 +5,8 @@ import 'maplibre-gl/dist/maplibre-gl.css';
 import { walkEngine, formatDuration, formatPace, formatKm, getWalkPrefs, setWalkPrefs } from '../services/walkEngine.js';
 import { store } from '../services/sync.js';
 import { hapticLight, hapticMedium, hapticSuccess, speakVN } from '../services/haptics.js';
+import { cadenceAudio, CADENCE_PRESETS } from './cadenceAudio.js';
+import { launchNeonConfetti, detectWalkPrBreak } from './prCelebrate.js';
 
 const COACH_MODES = [
   { id: 'free', name: 'Tự do (Không giới hạn)', desc: 'Ghi GPS tự do theo nhịp của bạn', type: 'free' },
@@ -315,10 +317,11 @@ export function renderWalkScreenHtml(snap) {
                   : act.vi + ' · Đang ghi GPS liên tục'
           }</small>
         </button>
-        <div style="display:flex;gap:6px;align-items:center">
+        <div style="display:flex;gap:5px;align-items:center">
+          <button id="walk-cadence-btn" class="btn-soft ${cadenceAudio.getSpm() ? 'btn-primary' : ''}" style="height:36px;padding:0 8px;border-radius:11px;font-size:12px" title="Máy đếm nhịp bước SPM">🥁${cadenceAudio.getSpm() ? ' ' + cadenceAudio.getSpm() : ''}</button>
           <button id="walk-heatmap-btn" class="btn-soft" style="width:36px;height:36px;padding:0;border-radius:11px" title="Bản đồ nhiệt & Lãnh thổ">🗺️</button>
           <button id="walk-cfg-btn" class="btn-soft" style="width:36px;height:36px;padding:0;border-radius:11px" title="Cài đặt GPS">⚙️</button>
-          <button id="walk-hist-btn" class="btn-soft" style="padding:8px 11px;font-size:12px;border-radius:11px">Lịch sử</button>
+          <button id="walk-hist-btn" class="btn-soft" style="padding:8px 10px;font-size:12px;border-radius:11px">Lịch sử</button>
         </div>
       </div>
 
@@ -499,6 +502,48 @@ export async function mountLiveWalkMap(ctx) {
   };
   liveAnimRaf = requestAnimationFrame(animTick);
 
+  document.getElementById('walk-cadence-btn')?.addEventListener('click', () => {
+    hapticLight();
+    const curSpm = cadenceAudio.getSpm();
+    const o = document.createElement('div');
+    o.className = 'ov';
+    o.innerHTML = `<div class="cb">
+      <div class="sf-row" style="justify-content:space-between;margin-bottom:10px">
+        <b style="font-size:17px">🥁 Máy đếm nhịp bước (SPM)</b>
+        <button id="cad-x" style="width:34px;height:34px;padding:0;border-radius:10px">✕</button>
+      </div>
+      <p class="t-muted t-xs" style="margin:0 0 10px">Phát tiếng nhịp chuẩn phòng thu giúp bạn giữ nhịp chân đều, đốt mỡ hiệu quả hơn &amp; tránh chấn thương!</p>
+      ${CADENCE_PRESETS.map(
+        (p) => `<button class="btn-full ${curSpm === p.spm ? 'btn-primary' : ''}" style="margin-bottom:7px;text-align:left;padding:10px 13px" data-cad="${p.spm}">
+          <b style="display:block;font-size:13.5px">${p.label}</b>
+          <span style="font-size:11px;opacity:.82;font-weight:500">${p.sub}</span>
+        </button>`
+      ).join('')}
+    </div>`;
+    ctx.pushOverlay('cad', () => o.remove());
+    document.body.appendChild(o);
+    o.querySelector('#cad-x').onclick = () => ctx.backOverlay('cad');
+    o.onclick = (e) => {
+      if (e.target === o) return ctx.backOverlay('cad');
+      const b = e.target.closest('[data-cad]');
+      if (b) {
+        const spm = +b.dataset.cad;
+        if (spm > 0) {
+          cadenceAudio.start(spm);
+          ctx.toast(`🥁 Đã bật nhịp ${spm} bước/phút!`);
+        } else {
+          cadenceAudio.stop();
+          ctx.toast('Đã tắt máy đếm nhịp bước');
+        }
+        const btn = document.getElementById('walk-cadence-btn');
+        if (btn) {
+          btn.className = 'btn-soft ' + (spm ? 'btn-primary' : '');
+          btn.textContent = spm ? '🥁 ' + spm : '🥁';
+        }
+        ctx.backOverlay('cad');
+      }
+    };
+  });
   document.getElementById('walk-heatmap-btn')?.addEventListener('click', async () => {
     hapticLight();
     const { openHeatmapExplorer } = await import('./heatmapExplorer.js');
@@ -819,10 +864,18 @@ function bindWalkActionButtons(ctx) {
     }
     if (!confirm(`Kết thúc và lưu buổi ${snap.activity} (${formatKm(snap.distanceKm)} km · ${formatDuration(snap.elapsedSec)})?`)) return;
     try {
+      cadenceAudio.stop();
       showExpandedStats = false;
       const payload = await walkEngine.finish();
       const saved = await store.addWalk(payload);
-      ctx.toast('Đã lưu buổi đi bộ vào lịch & Google Drive!');
+      const prMsg = detectWalkPrBreak(saved, store.data.walks, store.data.me);
+      if (prMsg) {
+        launchNeonConfetti();
+        ctx.toast(prMsg);
+      } else {
+        if ((saved?.distance || 0) >= 1) launchNeonConfetti(1800);
+        ctx.toast('Đã lưu buổi đi bộ vào lịch & Google Drive!');
+      }
       ctx.render(true);
       if (saved) openWalkSummary(saved, ctx);
     } catch (e) {
@@ -832,6 +885,7 @@ function bindWalkActionButtons(ctx) {
 }
 
 export function unmountLiveWalkMap() {
+  cadenceAudio.stop();
   cancelAnimationFrame(liveAnimRaf);
   liveAnimRaf = 0;
   if (liveUnsub) {

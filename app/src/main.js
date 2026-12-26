@@ -66,6 +66,9 @@ import { renderAiCoachHomeCard, openAiCoachModal } from './features/aiCoach.js';
 import { renderPowerRankTabHtml, openDuelModal } from './features/powerDuel.js';
 import { renderSquadPulseCardHtml, openSquadHubModal, computeSquadPulse, nudgeFriend } from './features/squadHub.js';
 import { openGroupInviteModal } from './features/socialShare.js';
+import { launchNeonConfetti, renderTrophyCaseHtml, sharePrTrophyPoster } from './features/prCelebrate.js';
+import { openSpotlightModal } from './features/spotlight.js';
+import { stampFitnessWatermark, renderWeeklyRhythmHtml } from './features/photoStamp.js';
 
 const $ = (s) => document.querySelector(s);
 const esc = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
@@ -277,6 +280,9 @@ function topBarHtml() {
     </div>
     <div class="top-actions">
       <button class="grp-pill ${activeGrp ? '' : 'personal'}" id="btn-grp-switch">${grpLabel} ▾</button>
+      <button class="bell-btn" id="btn-open-spot" title="Tìm kiếm nhanh">
+        <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="7"/><path d="M21 21l-4.35-4.35"/></svg>
+      </button>
       <button class="bell-btn" id="btn-open-notifs" title="Thông báo hoạt động">
         <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/></svg>
         ${hasUnread ? '<span class="bell-dot"></span>' : ''}
@@ -611,6 +617,10 @@ function renderAddTab() {
         <button class="btn-soft" id="btn-open-gym-builder" style="padding:10px 8px;font-size:12.5px">🏋️ ${S.draftWorkout.length ? `Sửa bài (${S.draftWorkout.length})` : 'Tự thêm bài Gym'}</button>
       </div>
       ${S.draftWorkout.length ? `<div style="margin-bottom:12px">${renderWorkoutBreakdownHtml(S.draftWorkout, esc)}</div>` : ''}
+      <label class="stamp-toggle-row">
+        <input type="checkbox" id="chk-stamp-photo" style="width:18px;height:18px;margin:0;accent-color:var(--blue)">
+        <span>✨ Đóng dấu ShareFit lên ảnh (Ngày · Chuỗi · Cân nặng)</span>
+      </label>
       <button class="btn-primary btn-full" id="btn-submit-post">Đăng bài lên Drive</button>
       <p id="post-st" class="t-muted t-xs" style="text-align:center;margin:10px 0 0"></p>
     </div>
@@ -1174,7 +1184,9 @@ function renderProfileTab() {
       <div class="sf-row-end">${wkData(d, 0).maxK} tuần ›</div>
     </div>
 
+    ${renderTrophyCaseHtml(d, d.me, userStats(d.me), esc)}
     ${renderHeatmapHtml(d, d.me)}
+    ${renderWeeklyRhythmHtml(d, d.me)}
 
     <div class="sf-card">
       <div class="sf-row" style="margin-bottom:8px">
@@ -1419,6 +1431,44 @@ function render(keepScroll = false) {
     S.sub = 'groups';
     render();
   });
+  $('#btn-open-spot')?.addEventListener('click', () => {
+    hapticLight();
+    openSpotlightModal(store.data, ctx, {
+      onTool: async (id) => {
+        if (id === 'ai') {
+          openAiCoachModal(store.data, store.data.me, userStats(store.data.me), ctx, (cta) => {
+            if (cta === 'walk') {
+              S.tab = 'walk';
+              render();
+            } else if (cta === 'recovery') openRecoveryModal(ctx);
+          });
+        } else if (id === 'heatmap') {
+          const { openHeatmapExplorer } = await import('./features/heatmapExplorer.js');
+          openHeatmapExplorer(store.data, ctx);
+        } else if (id === 'squad') {
+          openSquadHubModal(store.data, ctx, userStats);
+        } else if (id === 'routines') {
+          openRoutinesHelper();
+        } else if (id === 'calc') {
+          const bestW = (store.data.walks || []).filter((w) => w.user_id === store.data.me && +w.distance >= 1).sort((a, b) => (+a.avg_pace || 9999) - (+b.avg_pace || 9999))[0] || null;
+          openFitnessCalcModal('1rm', bestW, ctx);
+        } else if (id === 'recovery') {
+          openRecoveryModal(ctx);
+        } else if (id === 'timer') {
+          openRestTimerModal(ctx);
+        }
+      },
+      onDuel: (uid) => openDuelModal(store.data, uid, ctx, userStats),
+      onWalk: (w) => openWalkSummary(w, ctx),
+      onJumpDate: (dt) => {
+        S.tab = 'cal';
+        S.sub = null;
+        S.sel = dt;
+        S.mon = new Date(dt + 'T00:00');
+        render();
+      },
+    });
+  });
   $('#btn-open-notifs')?.addEventListener('click', () => {
     hapticLight();
     openNotificationsModal(store.data, ctx, (it) => {
@@ -1635,7 +1685,7 @@ function bindCalEvents() {
       await store.setWater(next);
       render(true);
       if (next >= (wp.goals.daily_water || 2000) && wp.waterMl < (wp.goals.daily_water || 2000)) {
-        hapticSuccess();
+        launchNeonConfetti(1800);
         toast('💧 Tuyệt vời! Bạn đã uống đủ nước hôm nay!');
       }
     } catch (err) {
@@ -1781,10 +1831,21 @@ function bindAddEvents() {
     btn.disabled = true;
     try {
       const d = S.pd === yestVN() ? yestVN() : todayVN();
+      let uploadFiles = S.selectedFiles;
+      if ($('#chk-stamp-photo')?.checked) {
+        st.textContent = '✨ Đang đóng dấu thông số ShareFit lên ảnh...';
+        const stInfo = userStats(store.data.me);
+        const wVal = +$('#pw').value || getMyLatestBody()?.weight || 0;
+        const meName = getUser(store.data.me).name || '';
+        uploadFiles = [];
+        for (const f of S.selectedFiles) {
+          uploadFiles.push(await stampFitnessWatermark(f, { date: d, streak: stInfo.cur + 1, weight: wVal, userName: meName }));
+        }
+      }
       const res = await store.addPost(
         {
           date: d,
-          files: S.selectedFiles,
+          files: uploadFiles,
           title: $('#ti').value,
           note: $('#no').value,
           weight: +$('#pw').value || null,
@@ -2116,6 +2177,9 @@ function bindProfileEvents() {
     applyThemeMode();
     render(true);
     toast(S.oledMode ? 'Đã bật nền đen thuần OLED 🌙' : 'Đã về nền Đen Xám Neon');
+  });
+  $('#btn-share-pr-poster')?.addEventListener('click', () => {
+    sharePrTrophyPoster(getUser(store.data.me), store.data, store.data.me, userStats(store.data.me), ctx);
   });
   $('#go-walkhist')?.addEventListener('click', () => {
     S.sub = 'walkhist';

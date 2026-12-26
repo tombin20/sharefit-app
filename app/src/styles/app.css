@@ -2223,3 +2223,145 @@ nav.bnav button.add {
   border-color: var(--blue);
   background: rgba(56, 189, 248, 0.16);
 }
+
+/* ===== v2.11.0 ULTIMATE POLISH & FITNESS STUDIO ===== */
+.grp-pill { max-width: 96px; }
+.top-actions { gap: 5px; }
+
+/* Hall of Fame Trophy Case */
+.trophy-card {
+  background: linear-gradient(145deg, #10192b, #0e1c34);
+  border: 1px solid rgba(251, 191, 36, 0.28);
+}
+.trophy-grid {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 8px;
+}
+.trophy-item {
+  background: rgba(8, 12, 20, 0.65);
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  padding: 10px 8px;
+  text-align: center;
+}
+.trophy-item .tr-ic { display: block; font-size: 20px; margin-bottom: 3px; }
+.trophy-item b { display: block; font-size: 16px; font-weight: 900; color: #f8fafc; }
+.trophy-item small { display: block; font-size: 10.5px; color: var(--muted); margin-top: 2px; }
+.trophy-pr-bar {
+  margin-top: 9px;
+  padding: 8px 11px;
+  border-radius: 11px;
+  background: rgba(251, 191, 36, 0.12);
+  border: 1px solid rgba(251, 191, 36, 0.32);
+  color: #fde68a;
+  font-size: 12px;
+  text-align: center;
+}
+
+/* Weekly Rhythm Bars */
+.rhythm-bars {
+  display: grid;
+  grid-template-columns: repeat(7, 1fr);
+  gap: 6px;
+  align-items: end;
+  height: 92px;
+  padding-top: 6px;
+}
+.rhythm-col {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  height: 100%;
+}
+.rhythm-n { font-size: 10px; font-weight: 800; color: #94a3b8; height: 13px; }
+.rhythm-track {
+  flex: 1;
+  width: 100%;
+  max-width: 24px;
+  background: rgba(148, 163, 184, 0.12);
+  border-radius: 8px;
+  display: flex;
+  align-items: flex-end;
+  overflow: hidden;
+}
+.rhythm-fill {
+  width: 100%;
+  background: linear-gradient(180deg, #38bdf8, #2563eb);
+  border-radius: 8px;
+}
+.rhythm-fill.best {
+  background: linear-gradient(180deg, #34d399, #059669);
+  box-shadow: 0 0 10px rgba(52, 211, 153, 0.45);
+}
+.rhythm-col b { font-size: 10.5px; color: #cbd5e1; }
+
+/* Spotlight Global Search Modal */
+.spot-modal { max-height: 82vh; display: flex; flex-direction: column; }
+.spot-inp-wrap {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  background: #0b1220;
+  border: 1px solid rgba(56, 189, 248, 0.42);
+  border-radius: 13px;
+  padding: 0 10px;
+}
+.spot-inp-wrap input:focus {
+  outline: none;
+  box-shadow: none;
+  border: 0;
+}
+.spot-res { overflow-y: auto; max-height: 62vh; display: flex; flex-direction: column; gap: 5px; }
+.spot-sec {
+  font-size: 10px;
+  font-weight: 900;
+  letter-spacing: 0.06em;
+  color: #7dd3fc;
+  margin: 8px 2px 2px;
+}
+.spot-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  text-align: left;
+  padding: 9px 10px;
+  border-radius: 13px;
+  background: #0d1524;
+  border: 1px solid var(--line);
+  color: #f1f5f9;
+}
+.spot-row > .av { flex: 0 0 auto; }
+.spot-row > div:not(.av) { min-width: 0; flex: 1; }
+.spot-row b { display: block; font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.spot-row small { display: block; font-size: 11px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.spot-ic {
+  width: 32px;
+  height: 32px;
+  border-radius: 10px;
+  background: rgba(56, 189, 248, 0.14);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 16px;
+  flex-shrink: 0;
+}
+
+/* Watermark Photo Toggle */
+.stamp-toggle-row {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 9px 11px;
+  border-radius: 12px;
+  background: #0c1422;
+  border: 1px solid rgba(56, 189, 248, 0.25);
+  margin-bottom: 10px;
+  font-size: 12px;
+  font-weight: 700;
+  color: #cbd5e1;
+  cursor: pointer;
+}
