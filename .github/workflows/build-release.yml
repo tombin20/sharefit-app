@@ -87,7 +87,7 @@ jobs:
           REPO: ${{ github.repository }}
           INPUT_NOTES: ${{ github.event.inputs.release_notes }}
         run: |
-          DEFAULT_NOTES="ShareFit Big Update - GPS Walk Tracker ban do toi, luu anh WebP sieu nhe trong app, dong bo Google Drive, tao va tham gia nhom bang ma, cap nhat OTA truc tiep trong app."
+          DEFAULT_NOTES="ShareFit v2.3.0 Mega Update: Vòng tiến độ tuần 3 lớp, Mục tiêu cá nhân & Uống nước, Bấm giờ nghỉ & Ghi bài tập Gym + Kỷ lục tạ PR/1RM, Tính Calo BMR/TDEE & Đường mục tiêu cân nặng, 16 Huy hiệu thành tích, Chuỗi nhiệt 12 tuần, Thử thách nhóm, Cảm xúc đa emoji, Chuông thông báo, GPS Auto-Pause/Giọng nói 1km/Splits/Biểu đồ độ cao/Phát lại lộ trình/Xuất GPX, Thẻ chia sẻ PNG, Tổng kết tháng & Chế độ đen thuần OLED!"
           export NOTES="${INPUT_NOTES:-$DEFAULT_NOTES}"
           APK_SRC=$(find app/android/app/build/outputs/apk/release -name "*.apk" | head -n 1)
           APK_NAME="ShareFit-v${VER}.apk"
@@ -100,7 +100,7 @@ jobs:
             const meta = {
               version: ver,
               minNativeVersion: 1,
-              schemaVersion: 2,
+              schemaVersion: 3,
               notes: process.env.NOTES,
               bundleUrl: 'https://github.com/' + repo + '/releases/download/' + tag + '/web-bundle.zip',
               apkUrl: 'https://github.com/' + repo + '/releases/download/' + tag + '/ShareFit-v' + ver + '.apk',

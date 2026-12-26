@@ -1,14 +1,23 @@
-// GPS Live Walk View & Workout Summary — Ultra-Clean POI-Free Vector Map (MapLibre GL + OpenFreeMap)
-// Shows ONLY crisp roads, street names, rivers & parks — ZERO restaurants/cafes/shops clutter, ZERO tile seams!
+// GPS Live Walk View & Workout Summary v2.5
+// Code-split MapLibre GL POI-free Vector Map + Auto-Pause + Voice Cues + 1km Splits + Elevation Sparkline + Route Playback + GPX Export!
 
-import * as maplibregl from 'maplibre-gl';
 import 'maplibre-gl/dist/maplibre-gl.css';
-import { walkEngine, formatDuration, formatPace, formatKm } from '../services/walkEngine.js';
+import { walkEngine, formatDuration, formatPace, formatKm, getWalkPrefs, setWalkPrefs } from '../services/walkEngine.js';
 import { store } from '../services/sync.js';
+import { hapticLight, hapticMedium } from '../services/haptics.js';
 
-try {
-  maplibregl.setWorkerUrl(new URL('./maplibre-worker.mjs', window.location.href).href);
-} catch (e) {}
+let _mlPromise = null;
+async function loadMapLibre() {
+  if (!_mlPromise) {
+    _mlPromise = import('maplibre-gl').then((ml) => {
+      try {
+        ml.setWorkerUrl(new URL('./maplibre-worker.mjs', window.location.href).href);
+      } catch (e) {}
+      return ml;
+    });
+  }
+  return _mlPromise;
+}
 
 const ACTIVITIES = [
   { id: 'Walk', label: 'Walk', vi: 'Đi bộ' },
@@ -18,9 +27,8 @@ const ACTIVITIES = [
 ];
 
 let mapStyleCache = {};
-let currentMapTheme = localStorage.getItem('sf_vec_theme') || 'dark'; // dark | light
+let currentMapTheme = localStorage.getItem('sf_vec_theme') || 'dark';
 
-// Fetch OpenFreeMap vector style, strip ANY business/POI layers, and polish road & river contrast like Screenshot 3!
 async function buildCleanVectorStyle(theme = 'dark') {
   if (mapStyleCache[theme]) return JSON.parse(JSON.stringify(mapStyleCache[theme]));
   const url = theme === 'light' ? 'https://tiles.openfreemap.org/styles/positron' : 'https://tiles.openfreemap.org/styles/dark';
@@ -29,7 +37,6 @@ async function buildCleanVectorStyle(theme = 'dark') {
   style.layers = (style.layers || []).filter((l) => {
     const id = (l.id || '').toLowerCase();
     const sl = (l['source-layer'] || '').toLowerCase();
-    // Explicitly remove any POI, shop, cafe, transit icon, aeroway clutter
     if (sl === 'poi' || id.includes('poi') || id.includes('shop') || id.includes('park_label')) return false;
     return true;
   });
@@ -58,14 +65,11 @@ async function buildCleanVectorStyle(theme = 'dark') {
       }
     }
   }
-
   mapStyleCache[theme] = style;
   return JSON.parse(JSON.stringify(style));
 }
 
-function toLngLat(pt) {
-  return [pt[1], pt[0]]; // [lng, lat] for MapLibre
-}
+const toLngLat = (pt) => [pt[1], pt[0]];
 
 function routeToGeoJSON(routeLatLng) {
   const coords = (routeLatLng || []).map(toLngLat);
@@ -95,19 +99,27 @@ export function parseRoute(route) {
   }
 }
 
+function parseJsonArr(v) {
+  if (Array.isArray(v)) return v;
+  try {
+    const a = JSON.parse(v || '[]');
+    return Array.isArray(a) ? a : [];
+  } catch (e) {
+    return [];
+  }
+}
+
 export function formatWalkDateVN(ts) {
   const d = new Date(ts || Date.now());
   const days = ['Chủ Nhật', 'Thứ Hai', 'Thứ Ba', 'Thứ Tư', 'Thứ Năm', 'Thứ Sáu', 'Thứ Bảy'];
-  const hh = String(d.getHours()).padStart(2, '0');
-  const mm = String(d.getMinutes()).padStart(2, '0');
-  return `${days[d.getDay()]}, thg ${d.getMonth() + 1} ${d.getDate()} lúc ${hh}:${mm}`;
+  return `${days[d.getDay()]}, thg ${d.getMonth() + 1} ${d.getDate()} lúc ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
 }
 
 function createUserPuckEl(heading = 0) {
   const el = document.createElement('div');
   el.style.cssText = 'position:relative;width:30px;height:30px;display:flex;align-items:center;justify-content:center;';
   el.innerHTML = `
-    <div style="position:absolute;inset:-5px;border-radius:50%;background:rgba(56,189,248,0.26);"></div>
+    <div style="position:absolute;inset:-5px;border-radius:50%;background:rgba(56,189,248,0.28);"></div>
     <div style="width:16px;height:16px;border-radius:50%;background:#38bdf8;border:3px solid #fff;box-shadow:0 0 14px #38bdf8;"></div>
     <div class="puck-arrow" style="position:absolute;top:-5px;width:0;height:0;border-left:5px solid transparent;border-right:5px solid transparent;border-bottom:8px solid #38bdf8;transform-origin:5px 20px;transform:rotate(${Math.round(heading)}deg);"></div>
   `;
@@ -148,16 +160,27 @@ export function renderWalkScreenHtml(snap) {
   const gpsCls = acc <= 15 ? 'strong' : acc <= 35 ? 'good' : '';
   const act = ACTIVITIES.find((a) => a.id === snap.activity) || ACTIVITIES[0];
   const isIdle = snap.status === 'idle';
-  const isPaused = snap.status === 'paused';
+  const isPaused = snap.status === 'paused' || snap.status === 'auto_paused';
 
   return `
     <div class="walk-screen" id="walk-screen">
       <div class="walk-top">
         <button class="walk-act-btn" id="walk-act-pick" ${!isIdle ? 'disabled' : ''}>
           <b>${act.label} ▾</b>
-          <small>${isIdle ? act.vi + ' · Bấm đổi bộ môn' : act.vi + (isPaused ? ' · Đang tạm dừng' : ' · Đang ghi GPS liên tục')}</small>
+          <small>${
+            isIdle
+              ? act.vi + ' · Bấm đổi bộ môn'
+              : snap.status === 'auto_paused'
+                ? 'Tự tạm dừng (đang đứng yên)'
+                : isPaused
+                  ? act.vi + ' · Đang tạm dừng'
+                  : act.vi + ' · Đang ghi GPS liên tục'
+          }</small>
         </button>
-        <button id="walk-hist-btn" class="btn-soft" style="padding:8px 13px;font-size:12.5px;border-radius:12px">Lịch sử</button>
+        <div style="display:flex;gap:8px;align-items:center">
+          <button id="walk-cfg-btn" class="btn-soft" style="width:38px;height:38px;padding:0;border-radius:12px" title="Cài đặt GPS">⚙️</button>
+          <button id="walk-hist-btn" class="btn-soft" style="padding:8px 13px;font-size:12.5px;border-radius:12px">Lịch sử</button>
+        </div>
       </div>
 
       <div class="walk-map-wrap">
@@ -179,14 +202,8 @@ export function renderWalkScreenHtml(snap) {
       <div class="walk-sheet">
         <div class="sheet-handle" id="walk-sheet-toggle" title="Mở rộng chỉ số"></div>
         <div class="walk-primary-stats">
-          <div>
-            <b id="wk-dist">${formatKm(snap.distanceKm, 2)}</b>
-            <small>Distance (km)</small>
-          </div>
-          <div>
-            <b id="wk-dur">${formatDuration(snap.elapsedSec)}</b>
-            <small>Duration</small>
-          </div>
+          <div><b id="wk-dist">${formatKm(snap.distanceKm, 2)}</b><small>Distance (km)</small></div>
+          <div><b id="wk-dur">${formatDuration(snap.elapsedSec)}</b><small>Duration</small></div>
         </div>
 
         <div class="walk-extra-stats" id="wk-extra" style="${showExpandedStats || !isIdle ? '' : 'display:none'}">
@@ -211,10 +228,45 @@ export function renderWalkScreenHtml(snap) {
   `;
 }
 
+function openWalkSettingsModal(ctx) {
+  const prefs = getWalkPrefs();
+  const o = document.createElement('div');
+  o.className = 'ov';
+  o.innerHTML = `<div class="cb">
+    <div class="sf-row" style="justify-content:space-between;margin-bottom:12px">
+      <b style="font-size:17px">⚙️ Cài đặt Đi bộ GPS</b>
+      <button id="wcfg-x" style="width:34px;height:34px;padding:0;border-radius:10px">✕</button>
+    </div>
+    <label class="sf-link-row" style="margin:8px 0">
+      <div class="sf-row-mid"><b>Tự động tạm dừng (Auto-Pause)</b><span>Dừng đồng hồ khi đứng yên lâu hơn 8 giây</span></div>
+      <input type="checkbox" id="wcfg-ap" ${prefs.autoPause ? 'checked' : ''} style="width:20px;height:20px;margin:0;accent-color:var(--blue)">
+    </label>
+    <label class="sf-link-row" style="margin:8px 0">
+      <div class="sf-row-mid"><b>Thông báo giọng nói mỗi 1 km</b><span>Đọc thành tích tiếng Việt &amp; rung mỗi km</span></div>
+      <input type="checkbox" id="wcfg-vc" ${prefs.voiceCue ? 'checked' : ''} style="width:20px;height:20px;margin:0;accent-color:var(--blue)">
+    </label>
+    <button class="btn-primary btn-full" style="margin-top:14px" id="wcfg-ok">Lưu cài đặt</button>
+  </div>`;
+  ctx.pushOverlay('wcfg', () => o.remove());
+  document.body.appendChild(o);
+  o.querySelector('#wcfg-x').onclick = () => ctx.backOverlay('wcfg');
+  o.onclick = (e) => {
+    if (e.target === o) ctx.backOverlay('wcfg');
+  };
+  o.querySelector('#wcfg-ok').onclick = () => {
+    setWalkPrefs({ autoPause: o.querySelector('#wcfg-ap').checked, voiceCue: o.querySelector('#wcfg-vc').checked });
+    ctx.backOverlay('wcfg');
+    ctx.toast('Đã lưu cài đặt GPS!');
+  };
+}
+
 export async function mountLiveWalkMap(ctx) {
   unmountLiveWalkMap();
   const el = document.getElementById('live-walk-map');
   if (!el) return;
+
+  const maplibregl = await loadMapLibre();
+  if (!document.getElementById('live-walk-map')) return;
 
   const snap = walkEngine.getSnapshot();
   const center = snap.currentPos ? [snap.currentPos.lng, snap.currentPos.lat] : [105.7645, 21.0355];
@@ -241,16 +293,16 @@ export async function mountLiveWalkMap(ctx) {
     liveMap.resize();
   });
 
-  liveMap.on('dragstart', () => {
-    followUser = false;
-  });
+  liveMap.on('dragstart', () => (followUser = false));
 
   if (snap.currentPos) {
     liveMarkerEl = createUserPuckEl(snap.heading);
     liveMarker = new maplibregl.Marker({ element: liveMarkerEl }).setLngLat([snap.currentPos.lng, snap.currentPos.lat]).addTo(liveMap);
   }
 
+  document.getElementById('walk-cfg-btn')?.addEventListener('click', () => openWalkSettingsModal(ctx));
   document.getElementById('walk-recenter')?.addEventListener('click', () => {
+    hapticLight();
     followUser = true;
     const s = walkEngine.getSnapshot();
     if (s.currentPos && liveMap) liveMap.flyTo({ center: [s.currentPos.lng, s.currentPos.lat], zoom: Math.max(liveMap.getZoom(), 16) });
@@ -258,6 +310,7 @@ export async function mountLiveWalkMap(ctx) {
   });
 
   document.getElementById('walk-layer-btn')?.addEventListener('click', async () => {
+    hapticLight();
     currentMapTheme = currentMapTheme === 'dark' ? 'light' : 'dark';
     localStorage.setItem('sf_vec_theme', currentMapTheme);
     if (!liveMap) return;
@@ -305,42 +358,19 @@ export async function mountLiveWalkMap(ctx) {
   bindWalkActionButtons(ctx);
   walkEngine.startPreviewGps();
 
-  const recov = walkEngine.getRecoverableSession();
-  if (recov && walkEngine.status === 'idle') {
-    walkEngine.clearRecoverable();
-    if (confirm(`Phát hiện buổi ${recov.activity} chưa lưu (${formatKm(recov.distanceKm)} km · ${formatDuration(recov.elapsedSec)}). Bạn muốn lưu lại không?`)) {
-      store
-        .addWalk({
-          activity: recov.activity,
-          started: recov.startedAt,
-          duration: Math.max(1, Math.round(recov.elapsedSec)),
-          distance: Math.round(recov.distanceKm * 1000) / 1000,
-          steps: Math.round(recov.hwStepsDelta || recov.estSteps || 0),
-          calories: Math.round(recov.calories || 0),
-          elev_gain: Math.round(recov.elevGain || 0),
-          avg_pace: recov.distanceKm > 0.01 ? Math.round(recov.elapsedSec / recov.distanceKm) : 0,
-          route: recov.route || [],
-        })
-        .then((saved) => {
-          ctx.toast('Đã khôi phục buổi đi bộ!');
-          if (saved) openWalkSummary(saved, ctx);
-        })
-        .catch(() => {});
-    }
-  }
-
   let prevStatus = snap.status;
   liveUnsub = walkEngine.subscribe((s) => {
     if (!document.getElementById('live-walk-map')) return;
     if (s.status !== prevStatus) {
       prevStatus = s.status;
+      const isP = s.status === 'paused' || s.status === 'auto_paused';
       const actWrap = document.getElementById('wk-actions');
       if (actWrap) {
         actWrap.innerHTML =
           s.status === 'idle'
             ? `<button class="start-btn" id="wk-start">START WORKOUT</button>`
             : `<div class="walk-ctrl-row">
-                 <button class="pause-btn" id="wk-pause">${s.status === 'paused' ? 'RESUME' : 'PAUSE'}</button>
+                 <button class="pause-btn" id="wk-pause">${isP ? 'RESUME' : 'PAUSE'}</button>
                  <button class="stop-btn" id="wk-finish">FINISH</button>
                </div>`;
         bindWalkActionButtons(ctx);
@@ -379,14 +409,13 @@ export async function mountLiveWalkMap(ctx) {
       }
       if (followUser) liveMap.easeTo({ center: lngLat, duration: 400 });
     }
-    if (liveMap && liveMap.isStyleLoaded() && s.route) {
-      ensureRouteLayers(liveMap, s.route);
-    }
+    if (liveMap && liveMap.isStyleLoaded() && s.route) ensureRouteLayers(liveMap, s.route);
   });
 }
 
 function bindWalkActionButtons(ctx) {
   document.getElementById('wk-start')?.addEventListener('click', async () => {
+    hapticMedium();
     const latest = ctx.getMyLatestBody();
     followUser = true;
     await walkEngine.start(latest?.weight || 65, latest?.height || 168);
@@ -394,11 +423,13 @@ function bindWalkActionButtons(ctx) {
   });
 
   document.getElementById('wk-pause')?.addEventListener('click', () => {
+    hapticLight();
     if (walkEngine.status === 'running') walkEngine.pause();
-    else if (walkEngine.status === 'paused') walkEngine.resume();
+    else walkEngine.resume();
   });
 
   document.getElementById('wk-finish')?.addEventListener('click', async () => {
+    hapticMedium();
     const snap = walkEngine.getSnapshot();
     if (snap.elapsedSec < 5 && snap.distanceKm < 0.01) {
       if (confirm('Buổi tập còn quá ngắn. Bạn muốn huỷ bỏ?')) await walkEngine.discard();
@@ -431,11 +462,13 @@ export function unmountLiveWalkMap() {
   }
 }
 
-/* ===== WORKOUT SUMMARY MODAL ===== */
+/* ===== WORKOUT SUMMARY MODAL (+ 1km Splits + Elevation Sparkline + Live Route Playback + GPX Export + Reactions) ===== */
 let activeSummaryEl = null;
 let activeSummaryMap = null;
+let playbackRaf = 0;
 
 export function closeWalkSummary() {
+  cancelAnimationFrame(playbackRaf);
   if (activeSummaryMap) {
     activeSummaryMap.remove();
     activeSummaryMap = null;
@@ -447,9 +480,88 @@ export function closeWalkSummary() {
   }
 }
 
+function renderSplitsHtml(splits) {
+  const clean = (splits || [])
+    .map((s, idx) => ({ km: s?.km ?? idx + 1, sec: Number(s?.sec ?? s?.pace ?? s?.duration ?? 0) }))
+    .filter((s) => Number.isFinite(s.sec) && s.sec > 0);
+  if (!clean.length) return '';
+  const minSec = Math.min(...clean.map((s) => s.sec));
+  const maxSec = Math.max(...clean.map((s) => s.sec), minSec + 1);
+  return `<div class="sf-card" style="margin-top:16px">
+    <div class="ws-sec-title" style="margin:0 0 10px">PHÂN TÍCH TỪNG KM (SPLITS)</div>
+    ${clean
+      .map((s) => {
+        const pct = Math.max(25, Math.min(100, Math.round((s.sec / maxSec) * 100)));
+        const fastest = s.sec === minSec && clean.length > 1;
+        return `<div class="split-row">
+          <span class="split-km">Km ${s.km}</span>
+          <div class="split-bar-wrap"><div class="split-bar ${fastest ? 'fast' : ''}" style="width:${pct}%"></div></div>
+          <b class="split-val">${formatPace(s.sec)}</b>
+        </div>`;
+      })
+      .join('')}
+  </div>`;
+}
+
+function renderElevProfileHtml(profile) {
+  const alts = (profile || [])
+    .map((p) => Number(Array.isArray(p) ? p[1] : p?.alt ?? p?.elev))
+    .filter((v) => Number.isFinite(v));
+  if (alts.length < 3) return '';
+  const W = 320,
+    H = 90;
+  const lo = Math.min(...alts),
+    hi = Math.max(...alts, lo + 5);
+  const pts = alts.map((alt, i) => {
+    const x = (i / (alts.length - 1)) * W;
+    const y = H - 10 - ((alt - lo) / (hi - lo)) * (H - 22);
+    return `${x.toFixed(1)},${y.toFixed(1)}`;
+  });
+  const area = `0,${H} ${pts.join(' ')} ${W},${H}`;
+  return `<div class="sf-card" style="margin-top:12px">
+    <div class="sf-row" style="justify-content:space-between;margin-bottom:8px">
+      <div class="ws-sec-title" style="margin:0">BIỂU ĐỒ ĐỘ CAO (m)</div>
+      <span class="t-muted t-xs">${Math.round(lo)}m – ${Math.round(hi)}m</span>
+    </div>
+    <svg viewBox="0 0 ${W} ${H}" width="100%" style="display:block">
+      <defs><linearGradient id="elg" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#38bdf8" stop-opacity="0.38"/><stop offset="1" stop-color="#38bdf8" stop-opacity="0"/></linearGradient></defs>
+      <polygon points="${area}" fill="url(#elg)"/>
+      <polyline points="${pts.join(' ')}" fill="none" stroke="#38bdf8" stroke-width="2.4" stroke-linejoin="round"/>
+    </svg>
+  </div>`;
+}
+
+function downloadWalkGpx(walk, route) {
+  if (!route.length) return;
+  const startMs = walk.started || Date.now();
+  const dtPerPt = route.length > 1 ? ((walk.duration || 60) * 1000) / (route.length - 1) : 0;
+  const trkpts = route
+    .map((p, i) => `      <trkpt lat="${p[0]}" lon="${p[1]}"><time>${new Date(startMs + i * dtPerPt).toISOString()}</time></trkpt>`)
+    .join('\n');
+  const gpx = `<?xml version="1.0" encoding="UTF-8"?>
+<gpx version="1.1" creator="ShareFit" xmlns="http://www.topografix.com/GPX/1/1">
+  <trk>
+    <name>${formatKm(walk.distance, 2)}km ${walk.activity || 'Walk'}</name>
+    <trkseg>
+${trkpts}
+    </trkseg>
+  </trk>
+</gpx>`;
+  const blob = new Blob([gpx], { type: 'application/gpx+xml' });
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = `sharefit-${walk.date || 'walk'}-${walk.id}.gpx`;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+}
+
 export async function openWalkSummary(walk, ctx) {
   closeWalkSummary();
   const route = parseRoute(walk.route);
+  const splits = parseJsonArr(walk.splits);
+  const elevProfile = parseJsonArr(walk.elev_profile);
   const owner = ctx.getUser(walk.user_id);
   const isMe = walk.user_id === store.data.me;
   const ov = document.createElement('div');
@@ -459,21 +571,20 @@ export async function openWalkSummary(walk, ctx) {
 
   const drawSocial = () => {
     const d = store.data;
-    const likes = (d.walk_likes || []).filter((l) => l.walk_id === walk.id);
-    const liked = likes.some((l) => l.user_id === d.me);
+    const rxs = (d.reactions || []).filter((r) => r.target_type === 'walk' && r.target_id === walk.id);
+    const myRx = rxs.find((r) => r.user_id === d.me)?.emoji || '';
     const cmts = (d.walk_comments || []).filter((c) => c.walk_id === walk.id);
     const wrap = ov.querySelector('#ws-social');
     if (!wrap) return;
     wrap.innerHTML = `
-      <div style="display:flex;align-items:center;justify-content:space-between;gap:10px">
-        <div class="act-bar" style="margin:0">
-          <button class="${liked ? 'liked' : ''}" id="ws-like-btn">
-            <svg viewBox="0 0 24 24" width="18" height="18" fill="${liked ? 'currentColor' : 'none'}" stroke="currentColor" stroke-width="2"><path d="M12 21s-7-4.6-9.3-9A5.3 5.3 0 0 1 12 6a5.3 5.3 0 0 1 9.3 6c-2.3 4.4-9.3 9-9.3 9z"/></svg>
-            ${likes.length}
-          </button>
-          <button id="ws-cmt-focus">💬 ${cmts.length}</button>
-        </div>
-        <span class="t-muted t-xs">${likes.length} Thích · ${cmts.length} Bình luận</span>
+      <div class="rx-bar">
+        ${['❤️', '🔥', '💪', '👏']
+          .map((em) => {
+            const cnt = rxs.filter((r) => r.emoji === em).length;
+            return `<button class="rx-btn ${myRx === em ? 'on' : ''}" data-wrx="${em}">${em}${cnt ? ` <span>${cnt}</span>` : ''}</button>`;
+          })
+          .join('')}
+        <span class="t-muted t-xs" style="margin-left:auto">💬 ${cmts.length}</span>
       </div>
       <div class="cmt-list">
         ${cmts
@@ -490,12 +601,14 @@ export async function openWalkSummary(walk, ctx) {
         </div>
       </div>
     `;
-    wrap.querySelector('#ws-like-btn')?.addEventListener('click', async () => {
-      await store.toggleWalkLike(walk.id);
-      drawSocial();
-      ctx.render(true);
-    });
-    wrap.querySelector('#ws-cmt-focus')?.addEventListener('click', () => wrap.querySelector('#ws-ci')?.focus());
+    wrap.querySelectorAll('[data-wrx]').forEach((b) =>
+      b.addEventListener('click', async () => {
+        hapticLight();
+        await store.toggleReaction('walk', walk.id, b.dataset.wrx);
+        drawSocial();
+        ctx.render(true);
+      })
+    );
     const sendCmt = async () => {
       const inp = wrap.querySelector('#ws-ci');
       if (!inp?.value.trim()) return;
@@ -528,8 +641,9 @@ export async function openWalkSummary(walk, ctx) {
         <span style="font-weight:800;font-size:14px">${ctx.esc(owner.name || 'Bạn')}</span>
       </div>
       <div style="display:flex;gap:6px">
+        ${route.length >= 2 ? `<button id="ws-gpx" title="Xuất file GPX" style="font-size:11px;font-weight:800">GPX</button>` : ''}
         <button id="ws-share" title="Lưu ảnh tóm tắt">
-          <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2"><circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><line x1="8.59" y1="13.51" x2="15.42" y2="17.49"/><line x1="15.41" y1="6.51" x2="8.59" y2="10.49"/></svg>
+          <svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="2"><circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><line x1="8.59" y1="13.51" x2="15.42" y2="17.49"/><line x1="15.41" y1="6.51" x2="8.59" y2="10.49"/></svg>
         </button>
         ${
           isMe
@@ -541,7 +655,10 @@ export async function openWalkSummary(walk, ctx) {
       </div>
     </div>
 
-    <div class="ws-map" id="ws-map"></div>
+    <div style="position:relative">
+      <div class="ws-map" id="ws-map"></div>
+      ${route.length >= 2 ? `<button class="walk-play-btn" id="ws-play">▶ Phát lại lộ trình</button>` : ''}
+    </div>
 
     <div class="ws-body">
       <div class="ws-title">${formatKm(walk.distance, 2)}km ${ctx.esc(walk.activity || 'Walk')}</div>
@@ -557,6 +674,8 @@ export async function openWalkSummary(walk, ctx) {
         <div class="ws-stat"><b>${Math.round(walk.elev_gain || 0)} m</b><small>El. Gain</small></div>
       </div>
 
+      ${renderSplitsHtml(splits)}
+      ${renderElevProfileHtml(elevProfile)}
       <div class="ws-social" id="ws-social"></div>
     </div>
   `;
@@ -565,6 +684,10 @@ export async function openWalkSummary(walk, ctx) {
   drawSocial();
 
   ov.querySelector('#ws-back')?.addEventListener('click', () => ctx.backOverlay('ws'));
+  ov.querySelector('#ws-gpx')?.addEventListener('click', () => {
+    downloadWalkGpx(walk, route);
+    ctx.toast('Đã tải xuống file lộ trình .GPX!');
+  });
   ov.querySelector('#ws-del')?.addEventListener('click', async () => {
     if (!confirm('Xoá buổi đi bộ này vĩnh viễn?')) return;
     await store.deleteWalk(walk.id);
@@ -578,6 +701,7 @@ export async function openWalkSummary(walk, ctx) {
 
   const mapEl = ov.querySelector('#ws-map');
   if (!mapEl) return;
+  const maplibregl = await loadMapLibre();
   let styleObj;
   try {
     styleObj = await buildCleanVectorStyle(currentMapTheme);
@@ -595,6 +719,7 @@ export async function openWalkSummary(walk, ctx) {
     attributionControl: { compact: true },
   });
 
+  let playMarker = null;
   activeSummaryMap.on('load', () => {
     if (!activeSummaryMap) return;
     if (route.length >= 2) {
@@ -604,6 +729,28 @@ export async function openWalkSummary(walk, ctx) {
       const bounds = new maplibregl.LngLatBounds();
       route.forEach((p) => bounds.extend(toLngLat(p)));
       activeSummaryMap.fitBounds(bounds, { padding: 40, maxZoom: 17, duration: 0 });
+
+      ov.querySelector('#ws-play')?.addEventListener('click', () => {
+        cancelAnimationFrame(playbackRaf);
+        if (!playMarker) {
+          playMarker = new maplibregl.Marker({ element: createPinEl('#38bdf8') }).setLngLat(toLngLat(route[0])).addTo(activeSummaryMap);
+        }
+        const totalMs = Math.min(6000, Math.max(2500, route.length * 45));
+        const t0 = performance.now();
+        const step = (now) => {
+          if (!activeSummaryMap) return;
+          const prog = Math.min(1, (now - t0) / totalMs);
+          const fIdx = prog * (route.length - 1);
+          const i0 = Math.floor(fIdx);
+          const i1 = Math.min(route.length - 1, i0 + 1);
+          const frac = fIdx - i0;
+          const lat = route[i0][0] + (route[i1][0] - route[i0][0]) * frac;
+          const lng = route[i0][1] + (route[i1][1] - route[i0][1]) * frac;
+          playMarker.setLngLat([lng, lat]);
+          if (prog < 1) playbackRaf = requestAnimationFrame(step);
+        };
+        playbackRaf = requestAnimationFrame(step);
+      });
     } else if (route.length === 1) {
       new maplibregl.Marker({ element: createPinEl('#34d399') }).setLngLat(toLngLat(route[0])).addTo(activeSummaryMap);
     }

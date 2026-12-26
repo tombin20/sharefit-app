@@ -98,6 +98,8 @@ export function renderChartHtml(S, ctx, onHero = false) {
 
   if (!ys.length) return rt + `<p class="t-sm" style="opacity:.85;text-align:center;padding:24px 0">Chưa có dữ liệu cân nặng trong khoảng này. Nhập chỉ số bên dưới để vẽ biểu đồ tiến trình!</p>` + (onHero ? '' : `<div class="lg">${lg}</div>`);
 
+  const targetWeight = met === 'w' && d.goals?.target_weight ? +d.goals.target_weight : null;
+  if (targetWeight) ys.push(targetWeight);
   let lo = Math.min(...ys),
     hi = Math.max(...ys);
   const ms = met === 'w' ? 2 : 1;
@@ -145,6 +147,10 @@ export function renderChartHtml(S, ctx, onHero = false) {
   for (let i = 0; i <= nt; i++) {
     const t = x0 + Math.round((i * S.rg) / nt) * DAY;
     svg += `<text x="${X(t)}" y="${H - 8}" fill="${axisTxt}" font-size="10" text-anchor="middle">${ft(t)}</text>`;
+  }
+  if (targetWeight) {
+    const ty = Y(targetWeight);
+    svg += `<line x1="${L}" x2="${W - R}" y1="${ty}" y2="${ty}" stroke="#34d399" stroke-width="1.5" stroke-dasharray="5 4"/><text x="${W - R}" y="${ty - 4}" fill="#34d399" font-size="9.5" font-weight="700" text-anchor="end">Mục tiêu ${targetWeight}kg</text>`;
   }
 
   const od = [...shown].sort((a, b) => (a.u.id === d.me) - (b.u.id === d.me));

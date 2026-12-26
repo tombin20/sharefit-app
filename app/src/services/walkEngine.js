@@ -1,14 +1,26 @@
-// Continuous GPS Walk/Workout Tracking Engine
-// Bridges to native Android Foreground Service (WalkTracker plugin) for background tracking
-// + Hardware Step Counter + Speed-Adaptive Stride + MET Calories + Smoothed Elevation Gain
+// Continuous GPS Walk/Workout Tracking Engine v2.3
+// Native Android Foreground Service + Step Counter + 1km Splits + Elevation/Speed Profile + Auto-Pause + Voice/Haptic Cues
 
 import { Capacitor, registerPlugin } from '@capacitor/core';
+import { hapticSuccess, speakVN } from './haptics.js';
 
 export const WalkTrackerNative = registerPlugin('WalkTracker');
 
 const CHECKPOINT_KEY = 'sf_active_walk_v2';
+const WALK_PREFS_KEY = 'sf_walk_prefs_v1';
 
-// Haversine distance in km
+export function getWalkPrefs() {
+  try {
+    return { autoPause: true, voiceCue: true, ...JSON.parse(localStorage.getItem(WALK_PREFS_KEY) || '{}') };
+  } catch (e) {
+    return { autoPause: true, voiceCue: true };
+  }
+}
+
+export function setWalkPrefs(p) {
+  localStorage.setItem(WALK_PREFS_KEY, JSON.stringify({ ...getWalkPrefs(), ...p }));
+}
+
 export function haversineKm(lat1, lng1, lat2, lng2) {
   const R = 6371;
   const toRad = (d) => (d * Math.PI) / 180;
@@ -20,7 +32,6 @@ export function haversineKm(lat1, lng1, lat2, lng2) {
   return 2 * R * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
 }
 
-// Speed-dependent MET for calorie calculation
 function computeMET(activity, speedKmh) {
   if (activity === 'Cycle') {
     if (speedKmh < 12) return 4.0;
@@ -34,7 +45,6 @@ function computeMET(activity, speedKmh) {
     if (speedKmh < 10.5) return 9.8;
     return 11.5;
   }
-  // Walk
   if (speedKmh < 3.2) return 2.5;
   if (speedKmh < 4.5) return 3.2;
   if (speedKmh < 5.6) return 3.8;
@@ -42,17 +52,15 @@ function computeMET(activity, speedKmh) {
   return 5.3;
 }
 
-// Speed-adaptive stride length in meters (uses height if available)
 function computeStrideMeters(activity, speedKmh, heightCm = 168) {
   const hM = Math.max(1.3, Math.min(2.15, (heightCm || 168) / 100));
-  if (activity === 'Cycle') return 0; // Cycling doesn't count steps
+  if (activity === 'Cycle') return 0;
   if (speedKmh >= 7.5 || activity === 'Run') return hM * 0.62;
   if (speedKmh >= 5.5) return hM * 0.44;
   if (speedKmh >= 4.0) return hM * 0.415;
   return hM * 0.39;
 }
 
-// Douglas-Peucker route simplification so even a 3-hour 14km walk is only ~4-8KB
 export function simplifyRoute(points, epsilon = 0.000032) {
   if (!points || points.length <= 2) return points || [];
   const sqDist = (p, a, b) => {
@@ -120,19 +128,17 @@ export function formatPace(secPerKm) {
 }
 
 export function formatKm(km, decimals = 2) {
-  const n = Number(km || 0);
-  return n.toFixed(decimals).replace('.', ',');
+  return Number(km || 0).toFixed(decimals).replace('.', ',');
 }
 
 class WalkEngine {
   constructor() {
-    this.status = 'idle'; // idle | running | paused
+    this.status = 'idle'; // idle | running | paused | auto_paused
     this.activity = 'Walk';
     this.startedAt = 0;
     this.elapsedSec = 0;
     this.lastTickMs = 0;
     this.distanceKm = 0;
-    this.steps = 0;
     this.hwStepsBase = null;
     this.hwStepsDelta = 0;
     this.estSteps = 0;
@@ -141,8 +147,14 @@ class WalkEngine {
     this.speedKmh = 0;
     this.accuracy = 999;
     this.heading = 0;
-    this.currentPos = null; // { lat, lng, alt, acc, heading }
-    this.route = []; // [[lat, lng], ...]
+    this.currentPos = null;
+    this.route = [];
+    this.splits = []; // [{ km: 1, sec: 580 }, ...]
+    this.lastSplitKm = 0;
+    this.lastSplitElapsed = 0;
+    this.elevProfile = []; // [[distKm, altM, speedKmh], ...]
+    this.lastSampleKm = 0;
+    this.stillSeconds = 0;
     this.altWindow = [];
     this.lastRefAlt = null;
     this.lastPoint = null;
@@ -201,6 +213,8 @@ class WalkEngine {
       heading: this.heading,
       currentPos: this.currentPos,
       route: this.route,
+      splits: this.splits,
+      elevProfile: this.elevProfile,
     };
   }
 
@@ -222,12 +236,7 @@ class WalkEngine {
       if (this.previewWatchId != null) return;
       this.previewWatchId = navigator.geolocation.watchPosition(
         (pos) => {
-          this.currentPos = {
-            lat: pos.coords.latitude,
-            lng: pos.coords.longitude,
-            alt: pos.coords.altitude,
-            accuracy: pos.coords.accuracy,
-          };
+          this.currentPos = { lat: pos.coords.latitude, lng: pos.coords.longitude, alt: pos.coords.altitude, accuracy: pos.coords.accuracy };
           this.accuracy = pos.coords.accuracy ?? 20;
           if (pos.coords.heading != null && !isNaN(pos.coords.heading)) this.heading = pos.coords.heading;
           this.emit();
@@ -254,7 +263,6 @@ class WalkEngine {
     this.elapsedSec = 0;
     this.lastTickMs = Date.now();
     this.distanceKm = 0;
-    this.steps = 0;
     this.hwStepsBase = null;
     this.hwStepsDelta = 0;
     this.estSteps = 0;
@@ -262,6 +270,12 @@ class WalkEngine {
     this.elevGain = 0;
     this.speedKmh = 0;
     this.route = [];
+    this.splits = [];
+    this.lastSplitKm = 0;
+    this.lastSplitElapsed = 0;
+    this.elevProfile = [];
+    this.lastSampleKm = 0;
+    this.stillSeconds = 0;
     this.altWindow = [];
     this.lastRefAlt = null;
     this.lastPoint = null;
@@ -269,6 +283,7 @@ class WalkEngine {
     if (this.currentPos) {
       this.route.push([this.currentPos.lat, this.currentPos.lng]);
       this.lastPoint = { ...this.currentPos, ts: Date.now() };
+      this.elevProfile.push([0, Math.round(this.currentPos.alt || 0), 0]);
     }
 
     this.startTimer();
@@ -278,17 +293,18 @@ class WalkEngine {
   }
 
   pause() {
-    if (this.status !== 'running') return;
+    if (this.status !== 'running' && this.status !== 'auto_paused') return;
     this.status = 'paused';
     this.speedKmh = 0;
-    this.lastPoint = null; // Avoid jumping across paused gap
+    this.lastPoint = null;
     this.saveCheckpoint();
     this.emit();
   }
 
   resume() {
-    if (this.status !== 'paused') return;
+    if (this.status !== 'paused' && this.status !== 'auto_paused') return;
     this.status = 'running';
+    this.stillSeconds = 0;
     this.lastTickMs = Date.now();
     this.saveCheckpoint();
     this.emit();
@@ -311,6 +327,8 @@ class WalkEngine {
       elev_gain: snap.elevGain,
       avg_pace: snap.distanceKm >= 0.01 ? Math.round(snap.elapsedSec / snap.distanceKm) : 0,
       route: compactRoute,
+      splits: snap.splits,
+      elev_profile: snap.elevProfile.slice(0, 120),
     };
   }
 
@@ -320,6 +338,8 @@ class WalkEngine {
     this.distanceKm = 0;
     this.elapsedSec = 0;
     this.route = [];
+    this.splits = [];
+    this.elevProfile = [];
     localStorage.removeItem(CHECKPOINT_KEY);
     this.emit();
   }
@@ -328,13 +348,20 @@ class WalkEngine {
     clearInterval(this.timerId);
     this.timerId = setInterval(() => {
       const now = Date.now();
+      const prefs = getWalkPrefs();
       if (this.status === 'running') {
         const dtSec = Math.max(0, (now - this.lastTickMs) / 1000);
         this.elapsedSec += dtSec;
-        // Basal active burn while moving slowly
         if (this.speedKmh > 0.8) {
+          this.stillSeconds = 0;
           const met = computeMET(this.activity, this.speedKmh);
           this.calories += met * this.weightKg * (dtSec / 3600);
+        } else if (prefs.autoPause && this.elapsedSec > 15) {
+          this.stillSeconds += dtSec;
+          if (this.stillSeconds >= 8) {
+            this.status = 'auto_paused';
+            this.speedKmh = 0;
+          }
         }
         if (Math.floor(this.elapsedSec) % 5 === 0) this.saveCheckpoint();
         this.emit();
@@ -347,9 +374,7 @@ class WalkEngine {
     if (Capacitor.isNativePlatform()) {
       try {
         await WalkTrackerNative.requestPermissions();
-        this.nativeLocSub = await WalkTrackerNative.addListener('locationUpdate', (loc) => {
-          this.onPoint(loc);
-        });
+        this.nativeLocSub = await WalkTrackerNative.addListener('locationUpdate', (loc) => this.onPoint(loc));
         this.nativeStepSub = await WalkTrackerNative.addListener('stepUpdate', (ev) => {
           if (this.status !== 'running') return;
           if (typeof ev.steps === 'number') {
@@ -359,14 +384,12 @@ class WalkEngine {
         });
         await WalkTrackerNative.startTracking({ activity: this.activity });
         return;
-      } catch (e) {
-        console.warn('Native WalkTracker fallback to web geolocation:', e);
-      }
+      } catch (e) {}
     }
 
     if (navigator.geolocation) {
       this.watchId = navigator.geolocation.watchPosition(
-        (pos) => {
+        (pos) =>
           this.onPoint({
             lat: pos.coords.latitude,
             lng: pos.coords.longitude,
@@ -375,9 +398,8 @@ class WalkEngine {
             speed: pos.coords.speed,
             bearing: pos.coords.heading,
             ts: pos.timestamp || Date.now(),
-          });
-        },
-        (err) => console.warn('GPS error:', err),
+          }),
+        () => {},
         { enableHighAccuracy: true, maximumAge: 1000, timeout: 15000 }
       );
     }
@@ -414,16 +436,12 @@ class WalkEngine {
     const acc = typeof pt.accuracy === 'number' ? pt.accuracy : 15;
     this.accuracy = acc;
     this.currentPos = { lat: pt.lat, lng: pt.lng, alt: pt.alt, accuracy: acc };
-    if (typeof pt.bearing === 'number' && !isNaN(pt.bearing) && pt.bearing >= 0) {
-      this.heading = pt.bearing;
-    }
+    if (typeof pt.bearing === 'number' && !isNaN(pt.bearing) && pt.bearing >= 0) this.heading = pt.bearing;
 
-    if (this.status !== 'running') {
+    if (this.status !== 'running' && this.status !== 'auto_paused') {
       this.emit();
       return;
     }
-
-    // Filter poor GPS lock
     if (acc > 38) {
       this.emit();
       return;
@@ -440,42 +458,66 @@ class WalkEngine {
     const dtSec = Math.max(0.5, (ts - this.lastPoint.ts) / 1000);
     const dKm = haversineKm(this.lastPoint.lat, this.lastPoint.lng, pt.lat, pt.lng);
     const dMeters = dKm * 1000;
-
-    // Ignore micro-jitter when standing still (< 2.5m) or impossible GPS teleport (> 45 km/h for walk/run, > 85 km/h for cycle)
     const instSpeedKmh = (dKm / dtSec) * 3600;
     const maxAllowedSpeed = this.activity === 'Cycle' ? 85 : 38;
+
     if (dMeters < 2.2 || instSpeedKmh > maxAllowedSpeed) {
       if (dMeters < 1.5 && dtSec > 3) this.speedKmh = 0;
       this.emit();
       return;
     }
 
-    // Valid movement segment
+    // Resume automatically if auto-paused and user starts moving again
+    if (this.status === 'auto_paused' && instSpeedKmh > 1.2) {
+      this.status = 'running';
+      this.stillSeconds = 0;
+      this.lastTickMs = Date.now();
+    }
+    if (this.status !== 'running') {
+      this.emit();
+      return;
+    }
+
     this.distanceKm += dKm;
     const reportedSpeedKmh = typeof pt.speed === 'number' && pt.speed > 0 ? pt.speed * 3.6 : instSpeedKmh;
     this.speedKmh = reportedSpeedKmh * 0.65 + instSpeedKmh * 0.35;
+    this.stillSeconds = 0;
 
-    // Estimate steps from distance + speed-adaptive stride length
     const stride = computeStrideMeters(this.activity, this.speedKmh, this.heightCm);
-    if (stride > 0) {
-      this.estSteps += dMeters / stride;
-    }
+    if (stride > 0) this.estSteps += dMeters / stride;
 
-    // Smoothed elevation gain
     if (typeof pt.alt === 'number' && isFinite(pt.alt) && pt.alt !== 0) {
       this.altWindow.push(pt.alt);
       if (this.altWindow.length > 4) this.altWindow.shift();
       const avgAlt = this.altWindow.reduce((a, b) => a + b, 0) / this.altWindow.length;
-      if (this.lastRefAlt == null) {
-        this.lastRefAlt = avgAlt;
-      } else {
+      if (this.lastRefAlt == null) this.lastRefAlt = avgAlt;
+      else {
         const diff = avgAlt - this.lastRefAlt;
         if (diff >= 2.2) {
           this.elevGain += diff;
           this.lastRefAlt = avgAlt;
-        } else if (diff <= -2.2) {
-          this.lastRefAlt = avgAlt;
-        }
+        } else if (diff <= -2.2) this.lastRefAlt = avgAlt;
+      }
+    }
+
+    // Record elevation/speed profile sample every ~100m
+    if (this.distanceKm - this.lastSampleKm >= 0.1 && this.elevProfile.length < 120) {
+      this.lastSampleKm = this.distanceKm;
+      this.elevProfile.push([+this.distanceKm.toFixed(2), Math.round(pt.alt || 0), +this.speedKmh.toFixed(1)]);
+    }
+
+    // Record 1km Split + Haptic/Voice Milestone Cue!
+    const completedKm = Math.floor(this.distanceKm);
+    if (completedKm > this.lastSplitKm) {
+      const splitSec = Math.max(1, Math.round(this.elapsedSec - this.lastSplitElapsed));
+      this.splits.push({ km: completedKm, sec: splitSec });
+      this.lastSplitKm = completedKm;
+      this.lastSplitElapsed = this.elapsedSec;
+      hapticSuccess();
+      if (getWalkPrefs().voiceCue) {
+        const mins = Math.floor(splitSec / 60);
+        const secs = splitSec % 60;
+        speakVN(`Đã hoàn thành ${completedKm} ki lô mét. Thời gian ki lô mét vừa rồi là ${mins} phút ${secs} giây.`);
       }
     }
 
@@ -498,6 +540,8 @@ class WalkEngine {
           hwStepsDelta: this.hwStepsDelta,
           calories: this.calories,
           elevGain: this.elevGain,
+          splits: this.splits,
+          elevProfile: this.elevProfile,
           route: simplifyRoute(this.route),
         })
       );

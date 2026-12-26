@@ -1,6 +1,4 @@
-// Mandatory Google Auth + Direct Google Drive Storage + Real-Time Group Sync Engine
-// NO guest mode, NO local image storage bloat!
-
+// Mandatory Google Auth + Direct Google Drive Storage + Real-Time Group Sync Engine (v2.5)
 import { APP_CONFIG, getSyncUrl } from '../config.js';
 import { compressImageToWebP } from '../storage/compress.js';
 import {
@@ -31,6 +29,10 @@ function emptyData() {
     comments: [],
     walk_likes: [],
     walk_comments: [],
+    goals: { weekly_days: 5, weekly_km: 15, daily_steps: 8000, daily_water: 2000, target_weight: null, age: 24, activity_lvl: 1.55 },
+    water_logs: [],
+    reactions: [],
+    challenges: [],
     hidden_new_items: 0,
     today: todayVN(),
     now: Date.now(),
@@ -101,6 +103,10 @@ class CloudStore {
       walks: remote.walks || [],
       walk_likes: remote.walk_likes || [],
       walk_comments: remote.walk_comments || [],
+      goals: remote.goals || emptyData().goals,
+      water_logs: remote.water_logs || [],
+      reactions: remote.reactions || [],
+      challenges: remote.challenges || [],
       hidden_new_items: remote.hidden_new_items || 0,
     };
     return this.data;
@@ -114,11 +120,42 @@ class CloudStore {
       posts: this.data.posts.filter((p) => p.user_id === me),
       walks: this.data.walks.filter((w) => w.user_id === me),
       logs: this.data.logs.filter((l) => l.user_id === me),
+      goals: this.data.goals,
     });
   }
 
-  /* ===== POSTS (Compress in RAM -> Direct Google Drive -> Zero local bloat) ===== */
-  async addPost({ date, files, title, note, weight, height }, onProgress) {
+  async saveGoals(goalsPayload) {
+    await this.api('goals', { method: 'PUT', body: goalsPayload });
+    await this.pull();
+    this.syncSnapshotToDrive();
+  }
+
+  async setWater(ml) {
+    const clean = Math.max(0, Math.min(10000, Math.round(ml)));
+    // Optimistic update for snappy UI
+    const td = this.data.today || todayVN();
+    const row = this.data.water_logs.find((w) => w.date === td);
+    if (row) row.ml = clean;
+    else this.data.water_logs.unshift({ date: td, ml: clean });
+    await this.api('water', { method: 'POST', body: { date: td, ml: clean } });
+  }
+
+  async toggleReaction(targetType, targetId, emoji) {
+    await this.api('react', { method: 'POST', body: { target_type: targetType, target_id: targetId, emoji } });
+    await this.pull();
+  }
+
+  async createChallenge(payload) {
+    await this.api('challenges', { method: 'POST', body: payload });
+    await this.pull();
+  }
+
+  async deleteChallenge(id) {
+    await this.api('challenges/' + id, { method: 'DELETE' });
+    await this.pull();
+  }
+
+  async addPost({ date, files, title, note, weight, height, workout_json }, onProgress) {
     if (!hasValidDriveToken()) throw new Error('DRIVE_TOKEN_EXPIRED');
     const d = date === yestVN() ? yestVN() : todayVN();
     const imgs = [];
@@ -133,7 +170,7 @@ class CloudStore {
     onProgress?.('Đang lưu bài đăng...');
     await this.api('posts', {
       method: 'POST',
-      body: { date: d, imgs, weight: weight || null, height: height || null, title, note, min_ver: 1 },
+      body: { date: d, imgs, weight: weight || null, height: height || null, title, note, workout_json: workout_json || null, min_ver: 1 },
     });
     await this.pull();
     this.syncSnapshotToDrive();
@@ -167,13 +204,14 @@ class CloudStore {
     this.syncSnapshotToDrive();
   }
 
-  /* ===== WALKS ===== */
   async addWalk(walkPayload) {
     const date = new Date((walkPayload.started || Date.now()) + 7 * 36e5).toISOString().slice(0, 10);
     const full = {
       ...walkPayload,
       date,
       route: typeof walkPayload.route === 'string' ? walkPayload.route : JSON.stringify(walkPayload.route || []),
+      splits: walkPayload.splits ? JSON.stringify(walkPayload.splits) : null,
+      elev_profile: walkPayload.elev_profile ? JSON.stringify(walkPayload.elev_profile) : null,
     };
     const r = await this.api('walks', { method: 'POST', body: full });
     await this.pull();
@@ -202,14 +240,12 @@ class CloudStore {
     await this.pull();
   }
 
-  /* ===== BODY ===== */
   async saveBody({ weight, height, gender }) {
     await this.api('body', { method: 'POST', body: { weight: +weight, height: +height, gender } });
     await this.pull();
     this.syncSnapshotToDrive();
   }
 
-  /* ===== PROFILE ===== */
   async updateProfile({ name, avatarBlob, removeAvatar, gender }) {
     const meU = this.data.users.find((u) => u.id === this.data.me) || {};
     let newAvatar = meU.avatar || '';
@@ -240,7 +276,6 @@ class CloudStore {
     this.logout();
   }
 
-  /* ===== SOCIAL ===== */
   async toggleLike(postId) {
     await this.api('like', { method: 'POST', body: { post_id: postId } });
     await this.pull();
@@ -256,7 +291,6 @@ class CloudStore {
     await this.pull();
   }
 
-  /* ===== GROUPS ===== */
   async createGroup(name) {
     const g = await this.api('groups', { method: 'POST', body: { name } });
     this.data.activeGroupId = g.id;

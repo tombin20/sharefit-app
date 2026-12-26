@@ -1,5 +1,6 @@
-// ShareFit v2 Standalone Sync Server (Cloudflare Worker + Fresh D1 DB)
-// 100% independent from old web: handles Google OAuth + Drive token bridge, Groups, Posts, GPS Walks, Body Logs
+// ShareFit v2.5 Standalone Sync Server (Cloudflare Worker + Fresh D1 DB)
+// Supports Google OAuth + Drive bridge, Groups, Posts (+ Gym Workouts), GPS Walks (+ Splits & Elevation Profile),
+// Body Logs, Goals, Daily Water, Multi-Emoji Reactions, and Group Challenges!
 
 const enc = new TextEncoder();
 const b64 = (b) => btoa(String.fromCharCode(...new Uint8Array(b))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
@@ -68,16 +69,30 @@ const init = (db) =>
   (ready = (async () => {
     await db.batch([
       db.prepare('CREATE TABLE IF NOT EXISTS users(id TEXT PRIMARY KEY,name TEXT,avatar TEXT,gender TEXT,email TEXT)'),
-      db.prepare('CREATE TABLE IF NOT EXISTS posts(id INTEGER PRIMARY KEY AUTOINCREMENT,user_id TEXT,date TEXT,img TEXT,imgs TEXT,weight REAL,height REAL,created INTEGER,title TEXT,note TEXT,min_ver INTEGER DEFAULT 1,feature_tag TEXT)'),
+      db.prepare('CREATE TABLE IF NOT EXISTS posts(id INTEGER PRIMARY KEY AUTOINCREMENT,user_id TEXT,date TEXT,img TEXT,imgs TEXT,weight REAL,height REAL,created INTEGER,title TEXT,note TEXT,min_ver INTEGER DEFAULT 1,feature_tag TEXT,workout_json TEXT)'),
       db.prepare('CREATE TABLE IF NOT EXISTS body_logs(user_id TEXT,date TEXT,weight REAL,height REAL,PRIMARY KEY(user_id,date))'),
       db.prepare('CREATE TABLE IF NOT EXISTS likes(post_id INTEGER,user_id TEXT,PRIMARY KEY(post_id,user_id))'),
       db.prepare('CREATE TABLE IF NOT EXISTS comments(id INTEGER PRIMARY KEY AUTOINCREMENT,post_id INTEGER,user_id TEXT,text TEXT,created INTEGER)'),
       db.prepare('CREATE TABLE IF NOT EXISTS groups(id INTEGER PRIMARY KEY AUTOINCREMENT,code TEXT UNIQUE,name TEXT,owner_id TEXT,created INTEGER)'),
       db.prepare('CREATE TABLE IF NOT EXISTS group_members(group_id INTEGER,user_id TEXT,joined INTEGER,PRIMARY KEY(group_id,user_id))'),
-      db.prepare('CREATE TABLE IF NOT EXISTS walks(id INTEGER PRIMARY KEY AUTOINCREMENT,user_id TEXT,date TEXT,activity TEXT,started INTEGER,duration INTEGER,distance REAL,steps INTEGER,calories INTEGER,elev_gain REAL,avg_pace REAL,route TEXT,note TEXT,created INTEGER,min_ver INTEGER DEFAULT 2)'),
+      db.prepare('CREATE TABLE IF NOT EXISTS walks(id INTEGER PRIMARY KEY AUTOINCREMENT,user_id TEXT,date TEXT,activity TEXT,started INTEGER,duration INTEGER,distance REAL,steps INTEGER,calories INTEGER,elev_gain REAL,avg_pace REAL,route TEXT,note TEXT,created INTEGER,min_ver INTEGER DEFAULT 2,splits TEXT,elev_profile TEXT)'),
       db.prepare('CREATE TABLE IF NOT EXISTS walk_likes(walk_id INTEGER,user_id TEXT,PRIMARY KEY(walk_id,user_id))'),
       db.prepare('CREATE TABLE IF NOT EXISTS walk_comments(id INTEGER PRIMARY KEY AUTOINCREMENT,walk_id INTEGER,user_id TEXT,text TEXT,created INTEGER)'),
+      db.prepare('CREATE TABLE IF NOT EXISTS user_goals(user_id TEXT PRIMARY KEY,weekly_days INTEGER DEFAULT 5,weekly_km REAL DEFAULT 15,daily_steps INTEGER DEFAULT 8000,daily_water INTEGER DEFAULT 2000,target_weight REAL,age INTEGER,activity_lvl REAL DEFAULT 1.55)'),
+      db.prepare('CREATE TABLE IF NOT EXISTS water_logs(user_id TEXT,date TEXT,ml INTEGER,PRIMARY KEY(user_id,date))'),
+      db.prepare('CREATE TABLE IF NOT EXISTS reactions(target_type TEXT,target_id INTEGER,user_id TEXT,emoji TEXT,created INTEGER,PRIMARY KEY(target_type,target_id,user_id))'),
+      db.prepare('CREATE TABLE IF NOT EXISTS challenges(id INTEGER PRIMARY KEY AUTOINCREMENT,group_id INTEGER,creator_id TEXT,title TEXT,metric TEXT,target REAL,start_date TEXT,end_date TEXT,created INTEGER)'),
     ]);
+    // Safe migrations for existing v2.0/v2.1 tables
+    for (const stmt of [
+      'ALTER TABLE posts ADD COLUMN workout_json TEXT',
+      'ALTER TABLE walks ADD COLUMN splits TEXT',
+      'ALTER TABLE walks ADD COLUMN elev_profile TEXT',
+    ]) {
+      try {
+        await db.prepare(stmt).run();
+      } catch (e) {}
+    }
   })());
 
 function mobileAuthHtml(gid, mode) {
@@ -187,7 +202,7 @@ export default {
       await init(db);
 
       if (p === '/' || p === '/api/health') {
-        return J({ app: 'sharefit-sync', status: 'ok', api_ver: 2 });
+        return J({ app: 'sharefit-sync', status: 'ok', api_ver: 3 });
       }
 
       if (p === '/auth/mobile') {
@@ -198,22 +213,17 @@ export default {
       }
 
       if (p === '/api/config') {
-        return J({ gid: env.GOOGLE_CLIENT_ID, api_ver: 2 });
+        return J({ gid: env.GOOGLE_CLIENT_ID, api_ver: 3 });
       }
 
       if (p === '/api/login' && m === 'POST') {
         const body = await req.json();
         let sub, name, picture, email;
-
         if (body.access_token) {
           const ti = await (await fetch('https://www.googleapis.com/oauth2/v3/tokeninfo?access_token=' + encodeURIComponent(body.access_token))).json();
           const audMatch = ti.aud === env.GOOGLE_CLIENT_ID || ti.azp === env.GOOGLE_CLIENT_ID;
           if (!audMatch || !ti.sub) return J({ error: 'Google token không hợp lệ' }, 401);
-          const ui = await (
-            await fetch('https://www.googleapis.com/oauth2/v3/userinfo', {
-              headers: { Authorization: 'Bearer ' + body.access_token },
-            })
-          ).json();
+          const ui = await (await fetch('https://www.googleapis.com/oauth2/v3/userinfo', { headers: { Authorization: 'Bearer ' + body.access_token } })).json();
           sub = ui.sub || ti.sub;
           name = ui.name || 'User';
           picture = ui.picture || '';
@@ -244,44 +254,40 @@ export default {
         const clientVer = +(url.searchParams.get('client_ver') || 999);
         const memberIds = await getVisibleUserIds(db, uid, groupParam);
         const ph = memberIds.map(() => '?').join(',');
+        const activeGid = groupParam !== 'personal' && +groupParam > 0 && memberIds.length ? +groupParam : 0;
 
-        const [myGroupsRes, us, ps, ls, lk, cm, ws, wlk, wcm] = await db.batch([
+        const [myGroupsRes, us, ps, ls, lk, cm, ws, wlk, wcm, gl, wt, rxs, chs] = await db.batch([
           db
             .prepare(
               `SELECT g.id, g.code, g.name, g.owner_id, g.created,
                 (SELECT COUNT(*) FROM group_members gm2 WHERE gm2.group_id=g.id) AS member_count
-               FROM groups g
-               JOIN group_members gm ON gm.group_id=g.id
-               WHERE gm.user_id=?
-               ORDER BY g.created DESC`
+               FROM groups g JOIN group_members gm ON gm.group_id=g.id WHERE gm.user_id=? ORDER BY g.created DESC`
             )
             .bind(uid),
           db.prepare(`SELECT id,name,avatar,gender FROM users WHERE id IN (${ph})`).bind(...memberIds),
           db
             .prepare(
-              `SELECT id,user_id,date,img,imgs,weight,height,created,title,note,COALESCE(min_ver,1) as min_ver,feature_tag
+              `SELECT id,user_id,date,img,imgs,weight,height,created,title,note,COALESCE(min_ver,1) as min_ver,feature_tag,workout_json
                FROM posts WHERE user_id IN (${ph}) ORDER BY date,created`
             )
             .bind(...memberIds),
           db.prepare(`SELECT user_id,date,weight,height FROM body_logs WHERE user_id IN (${ph}) ORDER BY date`).bind(...memberIds),
           db.prepare(`SELECT post_id,user_id FROM likes WHERE post_id IN (SELECT id FROM posts WHERE user_id IN (${ph}))`).bind(...memberIds),
+          db.prepare(`SELECT id,post_id,user_id,text,created FROM comments WHERE post_id IN (SELECT id FROM posts WHERE user_id IN (${ph})) ORDER BY created`).bind(...memberIds),
           db
             .prepare(
-              `SELECT id,post_id,user_id,text,created FROM comments WHERE post_id IN (SELECT id FROM posts WHERE user_id IN (${ph})) ORDER BY created`
-            )
-            .bind(...memberIds),
-          db
-            .prepare(
-              `SELECT id,user_id,date,activity,started,duration,distance,steps,calories,elev_gain,avg_pace,route,note,created,COALESCE(min_ver,2) as min_ver
+              `SELECT id,user_id,date,activity,started,duration,distance,steps,calories,elev_gain,avg_pace,route,note,created,COALESCE(min_ver,2) as min_ver,splits,elev_profile
                FROM walks WHERE user_id IN (${ph}) ORDER BY date DESC, started DESC`
             )
             .bind(...memberIds),
           db.prepare(`SELECT walk_id,user_id FROM walk_likes WHERE walk_id IN (SELECT id FROM walks WHERE user_id IN (${ph}))`).bind(...memberIds),
-          db
-            .prepare(
-              `SELECT id,walk_id,user_id,text,created FROM walk_comments WHERE walk_id IN (SELECT id FROM walks WHERE user_id IN (${ph})) ORDER BY created`
-            )
-            .bind(...memberIds),
+          db.prepare(`SELECT id,walk_id,user_id,text,created FROM walk_comments WHERE walk_id IN (SELECT id FROM walks WHERE user_id IN (${ph})) ORDER BY created`).bind(...memberIds),
+          db.prepare('SELECT weekly_days,weekly_km,daily_steps,daily_water,target_weight,age,activity_lvl FROM user_goals WHERE user_id=?').bind(uid),
+          db.prepare('SELECT date,ml FROM water_logs WHERE user_id=? ORDER BY date DESC LIMIT 30').bind(uid),
+          db.prepare(`SELECT target_type,target_id,user_id,emoji,created FROM reactions WHERE user_id IN (${ph})`).bind(...memberIds),
+          activeGid
+            ? db.prepare('SELECT id,group_id,creator_id,title,metric,target,start_date,end_date,created FROM challenges WHERE group_id=? ORDER BY created DESC').bind(activeGid)
+            : db.prepare('SELECT id,group_id,creator_id,title,metric,target,start_date,end_date,created FROM challenges WHERE 1=0'),
         ]);
 
         const allPosts = ps.results || [];
@@ -293,7 +299,7 @@ export default {
           me: uid,
           now: Date.now(),
           today: today(),
-          active_group: groupParam === 'personal' ? null : +groupParam || null,
+          active_group: activeGid || null,
           groups: myGroupsRes.results || [],
           users: us.results || [],
           posts: allPosts.filter((x) => (x.min_ver || 1) <= clientVer),
@@ -303,8 +309,101 @@ export default {
           walks: allWalks.filter((x) => (x.min_ver || 2) <= clientVer),
           walk_likes: wlk.results || [],
           walk_comments: wcm.results || [],
+          goals: (gl.results && gl.results[0]) || {
+            weekly_days: 5,
+            weekly_km: 15,
+            daily_steps: 8000,
+            daily_water: 2000,
+            target_weight: null,
+            age: 24,
+            activity_lvl: 1.55,
+          },
+          water_logs: wt.results || [],
+          reactions: rxs.results || [],
+          challenges: chs.results || [],
           hidden_new_items: hiddenPosts + hiddenWalks,
         });
+      }
+
+      /* GOALS & WATER */
+      if (p === '/api/goals' && m === 'PUT') {
+        const b = await req.json();
+        await db
+          .prepare(
+            `INSERT INTO user_goals(user_id,weekly_days,weekly_km,daily_steps,daily_water,target_weight,age,activity_lvl)
+             VALUES(?,?,?,?,?,?,?,?)
+             ON CONFLICT(user_id) DO UPDATE SET
+               weekly_days=excluded.weekly_days, weekly_km=excluded.weekly_km,
+               daily_steps=excluded.daily_steps, daily_water=excluded.daily_water,
+               target_weight=excluded.target_weight, age=excluded.age, activity_lvl=excluded.activity_lvl`
+          )
+          .bind(
+            uid,
+            Math.max(1, Math.min(7, Math.round(+b.weekly_days || 5))),
+            Math.max(1, Math.min(300, +b.weekly_km || 15)),
+            Math.max(1000, Math.min(50000, Math.round(+b.daily_steps || 8000))),
+            Math.max(500, Math.min(6000, Math.round(+b.daily_water || 2000))),
+            +b.target_weight > 20 && +b.target_weight < 250 ? +b.target_weight : null,
+            +b.age >= 10 && +b.age <= 100 ? Math.round(+b.age) : 24,
+            +b.activity_lvl >= 1.2 && +b.activity_lvl <= 2.0 ? +b.activity_lvl : 1.55
+          )
+          .run();
+        return J({ ok: 1 });
+      }
+
+      if (p === '/api/water' && m === 'POST') {
+        const b = await req.json();
+        const dt = /^\d{4}-\d{2}-\d{2}$/.test(String(b.date || '')) ? b.date : today();
+        const ml = Math.max(0, Math.min(10000, Math.round(+b.ml || 0)));
+        await db
+          .prepare('INSERT INTO water_logs(user_id,date,ml) VALUES(?,?,?) ON CONFLICT(user_id,date) DO UPDATE SET ml=excluded.ml')
+          .bind(uid, dt, ml)
+          .run();
+        return J({ ok: 1, date: dt, ml });
+      }
+
+      /* MULTI-EMOJI REACTIONS */
+      if (p === '/api/react' && m === 'POST') {
+        const b = await req.json();
+        const tt = b.target_type === 'walk' ? 'walk' : 'post';
+        const tid = +b.target_id;
+        const allowed = ['❤️', '🔥', '💪', '👏'];
+        const emoji = allowed.includes(b.emoji) ? b.emoji : '❤️';
+        const cur = await db.prepare('SELECT emoji FROM reactions WHERE target_type=? AND target_id=? AND user_id=?').bind(tt, tid, uid).first();
+        if (cur && cur.emoji === emoji) {
+          await db.prepare('DELETE FROM reactions WHERE target_type=? AND target_id=? AND user_id=?').bind(tt, tid, uid).run();
+        } else {
+          await db
+            .prepare('INSERT INTO reactions(target_type,target_id,user_id,emoji,created) VALUES(?,?,?,?,?) ON CONFLICT(target_type,target_id,user_id) DO UPDATE SET emoji=excluded.emoji,created=excluded.created')
+            .bind(tt, tid, uid, emoji, Date.now())
+            .run();
+        }
+        return J({ ok: 1 });
+      }
+
+      /* GROUP CHALLENGES */
+      if (p === '/api/challenges' && m === 'POST') {
+        const b = await req.json();
+        const gid = +b.group_id;
+        const mem = await db.prepare('SELECT 1 x FROM group_members WHERE group_id=? AND user_id=?').bind(gid, uid).first();
+        if (!mem) return J({ error: 'Bạn không thuộc nhóm này' }, 403);
+        const title = String(b.title || '').trim().slice(0, 60) || 'Thử thách nhóm';
+        const metric = ['km', 'days', 'steps'].includes(b.metric) ? b.metric : 'km';
+        const target = Math.max(1, +b.target || 20);
+        const start = /^\d{4}-\d{2}-\d{2}$/.test(String(b.start_date || '')) ? b.start_date : today();
+        const days = Math.max(1, Math.min(90, Math.round(+b.duration_days || 7)));
+        const end = new Date(Date.parse(start) + (days - 1) * 864e5).toISOString().slice(0, 10);
+        const r = await db
+          .prepare('INSERT INTO challenges(group_id,creator_id,title,metric,target,start_date,end_date,created) VALUES(?,?,?,?,?,?,?,?)')
+          .bind(gid, uid, title, metric, target, start, end, Date.now())
+          .run();
+        return J({ ok: 1, id: r.meta.last_row_id });
+      }
+
+      if (p.match(/^\/api\/challenges\/\d+$/) && m === 'DELETE') {
+        const id = +p.split('/')[3];
+        await db.prepare('DELETE FROM challenges WHERE id=? AND creator_id=?').bind(id, uid).run();
+        return J({ ok: 1 });
       }
 
       /* GROUPS */
@@ -341,8 +440,11 @@ export default {
         const gid = +p.split('/')[3];
         await db.prepare('DELETE FROM group_members WHERE group_id=? AND user_id=?').bind(gid, uid).run();
         const left = (await db.prepare('SELECT user_id FROM group_members WHERE group_id=? ORDER BY joined LIMIT 1').bind(gid).first())?.user_id;
-        if (!left) await db.prepare('DELETE FROM groups WHERE id=?').bind(gid).run();
-        else await db.prepare('UPDATE groups SET owner_id=? WHERE id=? AND owner_id=?').bind(left, gid, uid).run();
+        if (!left) {
+          await db.batch([db.prepare('DELETE FROM challenges WHERE group_id=?').bind(gid), db.prepare('DELETE FROM groups WHERE id=?').bind(gid)]);
+        } else {
+          await db.prepare('UPDATE groups SET owner_id=? WHERE id=? AND owner_id=?').bind(left, gid, uid).run();
+        }
         return J({ ok: 1 });
       }
 
@@ -356,8 +458,7 @@ export default {
           .prepare('UPDATE users SET name=?,avatar=?,gender=? WHERE id=?')
           .bind(String(b.name || '').slice(0, 30) || 'User', na, b.gender || null, uid)
           .run();
-        const deletedDriveId = old && old !== na ? extractDriveId(old) : null;
-        return J({ ok: 1, deleted_drive_id: deletedDriveId });
+        return J({ ok: 1, deleted_drive_id: old && old !== na ? extractDriveId(old) : null });
       }
 
       if (p === '/api/me' && m === 'DELETE') {
@@ -367,6 +468,9 @@ export default {
         if (av) list.push(av);
         const driveIds = list.map(extractDriveId).filter(Boolean);
         await db.batch([
+          db.prepare('DELETE FROM reactions WHERE user_id=?').bind(uid),
+          db.prepare('DELETE FROM water_logs WHERE user_id=?').bind(uid),
+          db.prepare('DELETE FROM user_goals WHERE user_id=?').bind(uid),
           db.prepare('DELETE FROM likes WHERE post_id IN (SELECT id FROM posts WHERE user_id=?) OR user_id=?').bind(uid, uid),
           db.prepare('DELETE FROM comments WHERE post_id IN (SELECT id FROM posts WHERE user_id=?) OR user_id=?').bind(uid, uid),
           db.prepare('DELETE FROM walk_likes WHERE walk_id IN (SELECT id FROM walks WHERE user_id=?) OR user_id=?').bind(uid, uid),
@@ -401,8 +505,9 @@ export default {
         const arr = Array.isArray(b.imgs) ? b.imgs : b.img ? [b.img] : [];
         if (!arr.length || arr.length > 10 || new Set(arr).size !== arr.length || !arr.every(okDriveImg))
           return J({ error: 'Ảnh phải được lưu trên Google Drive' }, 400);
+        const wj = b.workout_json ? (typeof b.workout_json === 'string' ? b.workout_json : JSON.stringify(b.workout_json)).slice(0, 12000) : null;
         const r = await db
-          .prepare('INSERT INTO posts(user_id,date,img,imgs,weight,height,created,title,note,min_ver,feature_tag) VALUES(?,?,?,?,?,?,?,?,?,?,?)')
+          .prepare('INSERT INTO posts(user_id,date,img,imgs,weight,height,created,title,note,min_ver,feature_tag,workout_json) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)')
           .bind(
             uid,
             b.date,
@@ -414,7 +519,8 @@ export default {
             String(b.title || '').slice(0, 80),
             String(b.note || '').slice(0, 500),
             +b.min_ver > 0 ? +b.min_ver : 1,
-            b.feature_tag ? String(b.feature_tag).slice(0, 32) : null
+            b.feature_tag ? String(b.feature_tag).slice(0, 32) : null,
+            wj
           )
           .run();
         return J({ ok: 1, id: r.meta.last_row_id });
@@ -433,10 +539,7 @@ export default {
         if (Array.isArray(b.imgs)) {
           const arr = b.imgs;
           if (!arr.length || arr.length > 10 || !arr.every(okDriveImg)) return J({ error: 'Dữ liệu ảnh sai' }, 400);
-          await db
-            .prepare('UPDATE posts SET title=?,note=?,weight=?,height=?,img=?,imgs=? WHERE id=? AND user_id=?')
-            .bind(title, note, w, h, arr[0], JSON.stringify(arr), id, uid)
-            .run();
+          await db.prepare('UPDATE posts SET title=?,note=?,weight=?,height=?,img=?,imgs=? WHERE id=? AND user_id=?').bind(title, note, w, h, arr[0], JSON.stringify(arr), id, uid).run();
           const removed = old.filter((u) => !arr.includes(u));
           return J({ ok: 1, deleted_drive_ids: removed.map(extractDriveId).filter(Boolean) });
         }
@@ -450,6 +553,7 @@ export default {
         if (!r) return J({ error: 'Không tìm thấy bài' }, 404);
         const list = urls(r);
         await db.batch([
+          db.prepare("DELETE FROM reactions WHERE target_type='post' AND target_id=?").bind(id),
           db.prepare('DELETE FROM likes WHERE post_id=?').bind(id),
           db.prepare('DELETE FROM comments WHERE post_id=?').bind(id),
           db.prepare('DELETE FROM posts WHERE id=? AND user_id=?').bind(id, uid),
@@ -457,18 +561,20 @@ export default {
         return J({ ok: 1, deleted_drive_ids: list.map(extractDriveId).filter(Boolean) });
       }
 
-      /* WALKS */
+      /* WALKS (+ Splits & Elevation Profile) */
       if (p === '/api/walks' && m === 'POST') {
         const b = await req.json();
         const dist = +b.distance || 0;
         const dur = Math.max(1, Math.round(+b.duration || 0));
         const routeStr = typeof b.route === 'string' ? b.route : JSON.stringify(b.route || []);
         if (routeStr.length > 180000) return J({ error: 'Lộ trình quá lớn' }, 400);
+        const splitsStr = b.splits ? (typeof b.splits === 'string' ? b.splits : JSON.stringify(b.splits)).slice(0, 12000) : null;
+        const elevStr = b.elev_profile ? (typeof b.elev_profile === 'string' ? b.elev_profile : JSON.stringify(b.elev_profile)).slice(0, 24000) : null;
         const started = +b.started > 0 ? Math.floor(+b.started) : Date.now() - dur * 1000;
         const dateStr = /^\d{4}-\d{2}-\d{2}$/.test(String(b.date || '')) ? b.date : new Date(started + 7 * 36e5).toISOString().slice(0, 10);
         const r = await db
           .prepare(
-            'INSERT INTO walks(user_id,date,activity,started,duration,distance,steps,calories,elev_gain,avg_pace,route,note,created,min_ver) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)'
+            'INSERT INTO walks(user_id,date,activity,started,duration,distance,steps,calories,elev_gain,avg_pace,route,note,created,min_ver,splits,elev_profile) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)'
           )
           .bind(
             uid,
@@ -484,7 +590,9 @@ export default {
             routeStr,
             String(b.note || '').slice(0, 300),
             Date.now(),
-            2
+            2,
+            splitsStr,
+            elevStr
           )
           .run();
         return J({ ok: 1, id: r.meta.last_row_id });
@@ -495,6 +603,7 @@ export default {
         const w = await db.prepare('SELECT id FROM walks WHERE id=? AND user_id=?').bind(id, uid).first();
         if (!w) return J({ error: 'Không tìm thấy buổi đi bộ' }, 404);
         await db.batch([
+          db.prepare("DELETE FROM reactions WHERE target_type='walk' AND target_id=?").bind(id),
           db.prepare('DELETE FROM walk_likes WHERE walk_id=?').bind(id),
           db.prepare('DELETE FROM walk_comments WHERE walk_id=?').bind(id),
           db.prepare('DELETE FROM walks WHERE id=? AND user_id=?').bind(id, uid),
@@ -526,7 +635,6 @@ export default {
         return J({ ok: 1 });
       }
 
-      /* POST SOCIAL */
       if (p === '/api/like' && m === 'POST') {
         const { post_id } = await req.json();
         const postRow = await db.prepare('SELECT user_id FROM posts WHERE id=?').bind(+post_id).first();
@@ -551,7 +659,6 @@ export default {
         return J({ ok: 1 });
       }
 
-      /* IMPORT FROM DRIVE */
       if (p === '/api/import' && m === 'POST') {
         const b = await req.json(),
           T = today(),
@@ -565,8 +672,8 @@ export default {
           if (!D.test(String(x.date || '')) || x.date > T || !arr.length || !arr.every(okDriveImg)) continue;
           if (await db.prepare('SELECT 1 x FROM posts WHERE user_id=? AND date=? AND created=?').bind(uid, x.date, created).first()) continue;
           await db
-            .prepare('INSERT INTO posts(user_id,date,img,imgs,weight,height,created,title,note,min_ver) VALUES(?,?,?,?,?,?,?,?,?,1)')
-            .bind(uid, x.date, arr[0], JSON.stringify(arr), +x.weight > 0 ? +x.weight : null, +x.height > 0 ? +x.height : null, created, String(x.title || '').slice(0, 80), String(x.note || '').slice(0, 500))
+            .prepare('INSERT INTO posts(user_id,date,img,imgs,weight,height,created,title,note,min_ver,workout_json) VALUES(?,?,?,?,?,?,?,?,?,1,?)')
+            .bind(uid, x.date, arr[0], JSON.stringify(arr), +x.weight > 0 ? +x.weight : null, +x.height > 0 ? +x.height : null, created, String(x.title || '').slice(0, 80), String(x.note || '').slice(0, 500), x.workout_json || null)
             .run();
           added++;
         }
@@ -582,8 +689,8 @@ export default {
           if (await db.prepare('SELECT 1 x FROM walks WHERE user_id=? AND started=?').bind(uid, +w.started).first()) continue;
           const routeStr = typeof w.route === 'string' ? w.route : JSON.stringify(w.route || []);
           await db
-            .prepare('INSERT INTO walks(user_id,date,activity,started,duration,distance,steps,calories,elev_gain,avg_pace,route,note,created,min_ver) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,2)')
-            .bind(uid, w.date, String(w.activity || 'Walk').slice(0, 24), Math.floor(+w.started), Math.max(1, Math.round(+w.duration || 1)), +w.distance || 0, Math.round(+w.steps || 0), Math.round(+w.calories || 0), +w.elev_gain || 0, Math.round(+w.avg_pace || 0), routeStr.slice(0, 180000), String(w.note || '').slice(0, 300), +w.created || Date.now())
+            .prepare('INSERT INTO walks(user_id,date,activity,started,duration,distance,steps,calories,elev_gain,avg_pace,route,note,created,min_ver,splits,elev_profile) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,2,?,?)')
+            .bind(uid, w.date, String(w.activity || 'Walk').slice(0, 24), Math.floor(+w.started), Math.max(1, Math.round(+w.duration || 1)), +w.distance || 0, Math.round(+w.steps || 0), Math.round(+w.calories || 0), +w.elev_gain || 0, Math.round(+w.avg_pace || 0), routeStr.slice(0, 180000), String(w.note || '').slice(0, 300), +w.created || Date.now(), w.splits || null, w.elev_profile || null)
             .run();
           walksAdded++;
         }

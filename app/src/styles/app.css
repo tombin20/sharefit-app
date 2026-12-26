@@ -32,6 +32,17 @@
   --safe-bot: env(safe-area-inset-bottom, 0px);
 }
 
+/* OLED Pure Black Mode (Battery saver for AMOLED Android screens) */
+:root[data-theme='oled'] {
+  --bg: #000000;
+  --surface: #0a0e17;
+  --surface-soft: #111827;
+  --line: rgba(148, 163, 184, 0.16);
+}
+:root[data-theme='oled'] body {
+  background: #000000;
+}
+
 * {
   box-sizing: border-box;
   -webkit-tap-highlight-color: transparent;
@@ -260,10 +271,10 @@ label.fld-lbl {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
+  gap: 8px;
   padding: 4px 0 12px;
 }
-.brand { display: flex; align-items: center; gap: 10px; min-width: 0; }
+.brand { display: flex; align-items: center; gap: 9px; flex: 0 0 auto; }
 .brand img {
   width: 36px;
   height: 36px;
@@ -271,21 +282,19 @@ label.fld-lbl {
   box-shadow: 0 4px 14px rgba(56, 189, 248, 0.28);
   flex: none;
 }
-.brand-txt b { display: block; font-size: 17px; font-weight: 900; line-height: 1.1; color: #ffffff; }
-.brand-txt small { display: block; font-size: 11px; color: var(--muted); font-weight: 600; }
-.top-actions { display: flex; align-items: center; gap: 8px; }
+.brand-txt b { display: block; font-size: 16.5px; font-weight: 900; line-height: 1.1; color: #ffffff; white-space: nowrap; }
+.brand-txt small { display: block; font-size: 10.5px; color: var(--muted); font-weight: 600; white-space: nowrap; }
+.top-actions { display: flex; align-items: center; gap: 6px; min-width: 0; flex: 0 1 auto; }
 .grp-pill {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  padding: 7px 12px;
+  display: block;
+  padding: 6px 10px;
   border-radius: 999px;
   background: rgba(56, 189, 248, 0.14);
   border: 1px solid rgba(56, 189, 248, 0.36);
   color: #bae6fd;
-  font-size: 12px;
+  font-size: 11.5px;
   font-weight: 700;
-  max-width: 150px;
+  max-width: 116px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -419,11 +428,17 @@ label.fld-lbl {
   padding: 3px;
   border-radius: 50%;
   background: linear-gradient(135deg, #38bdf8, #3b82f6, #06b6d4);
-  display: inline-block;
-  line-height: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 60px;
+  height: 60px;
+  line-height: 1;
 }
 .rg.sn { background: #293548; }
-.rg .av { border: 3px solid var(--bg); box-sizing: border-box; display: block; }
+.rg .av { border: 3px solid var(--bg); box-sizing: border-box; width: 54px !important; height: 54px !important; }
+.rg img.av { display: block; }
+.rg .av.ini { display: flex !important; align-items: center; justify-content: center; line-height: 1; }
 .bdg {
   width: 54px;
   height: 54px;
@@ -1044,3 +1059,266 @@ nav.bnav button.add {
 
 .maplibregl-ctrl-attrib { font-size: 9px !important; background: rgba(12, 18, 30, 0.65) !important; color: #64748b !important; }
 .maplibregl-ctrl-attrib a { color: #64748b !important; }
+
+
+/* ===== Wave 1 & 2 Pro Feature Components ===== */
+.bell-btn {
+  position: relative;
+  width: 38px;
+  height: 38px;
+  padding: 0;
+  border-radius: 13px;
+  background: var(--surface);
+  border: 1px solid var(--line-strong);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 16px;
+}
+.bell-dot {
+  position: absolute;
+  top: 5px;
+  right: 6px;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--blue);
+  box-shadow: 0 0 8px var(--blue);
+}
+
+/* Badges Grid */
+.badge-grid {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 10px;
+}
+.badge-tile {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 20px;
+  padding: 14px 12px;
+  text-align: center;
+  cursor: pointer;
+  transition: transform 0.12s ease;
+}
+.badge-tile:active { transform: scale(0.97); }
+.badge-tile.on { border-color: rgba(56, 189, 248, 0.35); background: linear-gradient(160deg, #111b2e, #111826); }
+.badge-tile.locked { opacity: 0.62; }
+.badge-tile.locked .badge-ico { filter: grayscale(0.85); }
+.badge-ico {
+  width: 54px;
+  height: 54px;
+  margin: 0 auto 8px;
+  border-radius: 18px;
+  background: #0c121e;
+  border: 1.5px solid var(--line-strong);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 26px;
+}
+.badge-tile b { display: block; font-size: 13.5px; color: #ffffff; }
+.badge-tile small { display: block; font-size: 11px; color: var(--muted); margin-top: 2px; }
+.badge-mini-bar {
+  width: 100%;
+  height: 4px;
+  background: #0c121e;
+  border-radius: 99px;
+  overflow: hidden;
+  margin-top: 8px;
+}
+.badge-mini-bar > div { height: 100%; border-radius: 99px; }
+
+/* Gym Breakdown Card inside Posts */
+.gym-breakdown {
+  margin-top: 10px;
+  background: #0c121e;
+  border: 1px solid rgba(56, 189, 248, 0.22);
+  border-radius: 16px;
+  padding: 10px 12px;
+}
+.gym-ex-row {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 5px 0;
+  border-top: 1px solid rgba(148, 163, 184, 0.08);
+  font-size: 12.5px;
+}
+.gym-ex-row:first-of-type { border-top: 0; }
+.gym-ex-row span { color: var(--ink-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.gym-ex-row b { color: #ffffff; white-space: nowrap; }
+
+/* TDEE Pills */
+.tdee-pill {
+  background: #0c121e;
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  padding: 10px 6px;
+}
+.tdee-pill.on { border-color: rgba(56, 189, 248, 0.4); background: rgba(56, 189, 248, 0.08); }
+.tdee-pill small { display: block; font-size: 11px; color: var(--muted); font-weight: 700; }
+.tdee-pill b { display: block; font-size: 20px; font-weight: 900; margin-top: 2px; }
+.tdee-pill span { display: block; font-size: 10.5px; color: var(--muted); }
+
+/* 12-Week Activity Heatmap */
+.hm-grid {
+  display: grid;
+  grid-template-columns: repeat(14, 1fr);
+  gap: 4px;
+}
+.hm-c {
+  display: block;
+  aspect-ratio: 1;
+  border-radius: 4px;
+  background: #172033;
+}
+.hm-c.l1 { background: rgba(56, 189, 248, 0.35); }
+.hm-c.l2 { background: rgba(56, 189, 248, 0.68); }
+.hm-c.l3 { background: #38bdf8; box-shadow: 0 0 6px rgba(56, 189, 248, 0.5); }
+.hm-leg { display: flex; align-items: center; gap: 4px; font-size: 10px; color: var(--muted); }
+.hm-leg .hm-c { width: 10px; height: 10px; aspect-ratio: auto; }
+
+/* Multi-Emoji Reaction Bar */
+.rx-bar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  margin-top: 12px;
+}
+.rx-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 6px 10px;
+  border-radius: 999px;
+  font-size: 13.5px;
+  background: var(--surface-soft);
+  border: 1px solid var(--line);
+}
+.rx-btn.on {
+  border-color: var(--blue);
+  background: rgba(56, 189, 248, 0.16);
+}
+.rx-btn span { font-size: 12px; font-weight: 800; color: var(--ink); }
+
+/* Walk Splits & Playback */
+.split-row { display: flex; align-items: center; gap: 10px; margin: 7px 0; font-size: 12.5px; }
+.split-km { width: 42px; color: var(--muted); font-weight: 700; }
+.split-bar-wrap { flex: 1; height: 10px; background: #0c121e; border-radius: 99px; overflow: hidden; }
+.split-bar { height: 100%; border-radius: 99px; background: var(--grad-btn); }
+.split-bar.fast { background: linear-gradient(90deg, #34d399, #10b981); }
+.split-val { width: 44px; text-align: right; color: #ffffff; }
+
+.walk-play-btn {
+  position: absolute;
+  left: 14px;
+  bottom: 26px;
+  z-index: 10;
+  padding: 8px 13px;
+  border-radius: 999px;
+  background: rgba(8, 12, 20, 0.88);
+  border: 1px solid rgba(56, 189, 248, 0.45);
+  color: #bae6fd;
+  font-size: 12px;
+  font-weight: 800;
+  backdrop-filter: blur(8px);
+}
+
+/* Quick Tools Strip on Home */
+.quick-strip {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 8px;
+  margin: 0 0 14px;
+}
+.quick-btn {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  padding: 11px 6px;
+  border-radius: 18px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  font-size: 11.5px;
+  font-weight: 700;
+  color: var(--ink-2);
+}
+.quick-btn span { font-size: 20px; }
+
+/* Ring Legend inside Hero */
+.ring-legend { display: flex; flex-direction: column; gap: 5px; font-size: 12px; }
+.ring-legend div { display: flex; align-items: center; gap: 6px; }
+.ring-dot { width: 8px; height: 8px; border-radius: 50%; flex: none; }
+
+/* Pull-to-refresh floating indicator */
+.ptr-pill {
+  position: fixed;
+  top: calc(12px + var(--safe-top));
+  left: 50%;
+  transform: translate(-50%, -64px);
+  z-index: 95;
+  background: rgba(17, 24, 38, 0.96);
+  border: 1px solid rgba(56, 189, 248, 0.45);
+  color: var(--blue);
+  padding: 7px 14px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 800;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
+  transition: transform 0.15s ease, opacity 0.15s ease;
+  opacity: 0;
+  pointer-events: none;
+}
+.ptr-pill.show {
+  transform: translate(-50%, 0);
+  opacity: 1;
+}
+
+/* Compact 5-item Rank Tabs */
+.tabs.tabs-5 button {
+  padding: 9px 2px;
+  font-size: 11.5px;
+  white-space: nowrap;
+}
+
+/* Shimmer loading skeleton */
+.skel-card {
+  height: 110px;
+  border-radius: 22px;
+  margin: 12px 0;
+  background: linear-gradient(90deg, var(--surface) 25%, #192438 50%, var(--surface) 75%);
+  background-size: 200% 100%;
+  animation: sfSkel 1.3s infinite linear;
+  border: 1px solid var(--line);
+}
+@keyframes sfSkel {
+  0% { background-position: 200% 0; }
+  100% { background-position: -200% 0; }
+}
+
+/* Monthly Recap Banner inside Calendar */
+.month-recap {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 6px;
+  margin-top: 12px;
+  padding-top: 12px;
+  border-top: 1px solid var(--line);
+  text-align: center;
+}
+.month-recap b { display: block; font-size: 14.5px; font-weight: 900; color: var(--blue); }
+.month-recap small { display: block; font-size: 10px; color: var(--muted); font-weight: 600; margin-top: 2px; }
+
+/* Delta Badges for Body Log History */
+.delta-pill {
+  font-size: 11px;
+  font-weight: 800;
+  padding: 2px 7px;
+  border-radius: 999px;
+}
+.delta-pill.down { background: rgba(52, 211, 153, 0.14); color: var(--green); }
+.delta-pill.up { background: rgba(251, 191, 36, 0.14); color: var(--amber); }
+.delta-pill.flat { background: rgba(148, 163, 184, 0.14); color: var(--muted); }

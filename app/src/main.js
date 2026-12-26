@@ -38,6 +38,20 @@ import {
   generateProgressVideo,
 } from './features/wrapped.js';
 import { getStoryGroups, openStoryViewer, openLightbox, openAvatarCropper } from './features/stories.js';
+import { hapticLight, hapticMedium, hapticSuccess } from './services/haptics.js';
+import { computeBadges, renderBadgesPageHtml, openBadgeDetailModal } from './features/badges.js';
+import { openRestTimerModal, openGymBuilderModal, renderWorkoutBreakdownHtml, renderGymPrCardHtml } from './features/gymTimer.js';
+import { sharePostCardPng } from './features/shareCards.js';
+import {
+  computeWeeklyProgress,
+  renderTripleRingsSvg,
+  renderWaterCardHtml,
+  renderTdeeCardHtml,
+  renderHeatmapHtml,
+  openGoalsModal,
+} from './features/fitnessTools.js';
+import { renderChallengesHtml, openCreateChallengeModal } from './features/challenges.js';
+import { buildNotifications, openNotificationsModal } from './features/notifications.js';
 
 const $ = (s) => document.querySelector(s);
 const esc = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
@@ -72,8 +86,22 @@ const S = {
   pendingUpdate: null,
   installedVersion: APP_CONFIG.APP_VERSION,
   selectedFiles: [],
+  draftWorkout: [],
+  walkFilter: 'ALL',
+  walkQuery: '',
+  albumQuery: '',
+  bodyHistRange: 7,
+  oledMode: localStorage.getItem('sf_oled') === '1',
   loading: false,
 };
+
+function applyThemeMode() {
+  document.documentElement.dataset.theme = S.oledMode ? 'oled' : 'dark';
+  if (Capacitor.isNativePlatform()) {
+    StatusBar.setBackgroundColor({ color: S.oledMode ? '#000000' : '#080c14' }).catch(() => {});
+  }
+}
+applyThemeMode();
 
 const overlayStack = [];
 function pushOverlay(id, closeFn) {
@@ -215,6 +243,9 @@ function topBarHtml() {
   const me = getUser(d.me);
   const activeGrp = (d.groups || []).find((g) => g.id === d.activeGroupId);
   const grpLabel = activeGrp ? `👥 ${esc(activeGrp.name)}` : '👤 Cá nhân';
+  const notifs = buildNotifications(d, getUser);
+  const lastSeen = +(localStorage.getItem('sf_notif_seen') || 0);
+  const hasUnread = notifs.some((n) => (n.ts || 0) > lastSeen);
   return `<div class="topbar">
     <div class="brand">
       <img src="./icon-192.png" alt="ShareFit">
@@ -225,6 +256,10 @@ function topBarHtml() {
     </div>
     <div class="top-actions">
       <button class="grp-pill ${activeGrp ? '' : 'personal'}" id="btn-grp-switch">${grpLabel} ▾</button>
+      <button class="bell-btn" id="btn-open-notifs" title="Thông báo hoạt động">
+        <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/></svg>
+        ${hasUnread ? '<span class="bell-dot"></span>' : ''}
+      </button>
       <button class="av-btn ${S.tab === 'me' ? 'active' : ''}" id="btn-go-me" title="Hồ sơ">
         ${avatarHtml(me, 34)}
         ${S.pendingUpdate ? '<span class="upd-dot"></span>' : ''}
@@ -296,17 +331,27 @@ function renderPostCard(p) {
     </div>
     ${p.title ? `<div class="post-title">${esc(p.title)}</div>` : ''}
     ${p.note ? `<div class="post-note">${esc(p.note)}</div>` : ''}
+    ${renderWorkoutBreakdownHtml(p.workout_json, esc)}
     ${mediaHtml}
-    <div class="act-bar">
-      <button class="${liked ? 'liked' : ''}" data-like-post="${p.id}">
-        <svg viewBox="0 0 24 24" width="18" height="18" fill="${liked ? 'currentColor' : 'none'}" stroke="currentColor" stroke-width="2"><path d="M12 21s-7-4.6-9.3-9A5.3 5.3 0 0 1 12 6a5.3 5.3 0 0 1 9.3 6c-2.3 4.4-9.3 9-9.3 9z"/></svg>
-        ${likes.length}
-      </button>
-      <button data-tg-cmt="${p.id}">
-        ${ic('<path d="M21 12a8 8 0 0 1-11.7 7L3 21l2-5.5A8 8 0 1 1 21 12z"/>', 18)}
-        ${cmts.length}
-      </button>
-    </div>
+    ${(() => {
+      const rxList = (d.reactions || []).filter((r) => r.target_type === 'post' && r.target_id === p.id);
+      const emojis = ['❤️', '🔥', '💪', '👏'];
+      return `<div class="rx-bar">
+        ${emojis
+          .map((em) => {
+            const byEm = rxList.filter((r) => r.emoji === em);
+            const cnt = em === '❤️' ? byEm.length + likes.filter((l) => !byEm.some((r) => r.user_id === l.user_id)).length : byEm.length;
+            const on = em === '❤️' ? byEm.some((r) => r.user_id === d.me) || liked : byEm.some((r) => r.user_id === d.me);
+            return `<button class="rx-btn ${on ? 'on' : ''}" data-rx-post="${p.id}" data-rx-em="${em}">${em}${cnt ? `<span>${cnt}</span>` : ''}</button>`;
+          })
+          .join('')}
+        <button class="rx-btn" style="margin-left:auto" data-tg-cmt="${p.id}">
+          ${ic('<path d="M21 12a8 8 0 0 1-11.7 7L3 21l2-5.5A8 8 0 1 1 21 12z"/>', 16)}
+          <span>${cmts.length}</span>
+        </button>
+        <button class="rx-btn" data-share-post="${p.id}" title="Lưu thẻ ảnh Story PNG">📤</button>
+      </div>`;
+    })()}
     ${
       likes.length
         ? `<div class="t-muted t-xs" style="margin-top:8px">❤ ${likes
@@ -389,6 +434,12 @@ function renderCalTab() {
   const selPosts = d.posts.filter((p) => p.date === S.sel);
   const selWalks = (d.walks || []).filter((w) => w.date === S.sel);
   const canMk = S.sel === yestVN() && !d.posts.some((p) => p.user_id === d.me && p.date === S.sel);
+  const wp = computeWeeklyProgress(d, d.me);
+  const daysPct = wp.days / Math.max(1, wp.goals.weekly_days || 5);
+  const kmPct = wp.km / Math.max(1, wp.goals.weekly_km || 15);
+  const waterPct = wp.waterMl / Math.max(500, wp.goals.daily_water || 2000);
+  const myBadges = computeBadges(d, d.me, myStat);
+  const unlockedCount = myBadges.filter((b) => b.unlocked).length;
 
   return `
     ${topBarHtml()}
@@ -403,12 +454,28 @@ function renderCalTab() {
           <small>Chuỗi ngày</small>
         </div>
       </div>
+      <div class="sf-row" id="hero-rings-tap" style="margin-top:14px;cursor:pointer;gap:14px">
+        ${renderTripleRingsSvg(daysPct, kmPct, waterPct, 88)}
+        <div class="ring-legend sf-flex">
+          <div><i class="ring-dot" style="background:#38bdf8"></i><span class="sf-flex" style="color:#dbeafe">Tập tuần này</span><b>${wp.days}/${wp.goals.weekly_days || 5} buổi</b></div>
+          <div><i class="ring-dot" style="background:#34d399"></i><span class="sf-flex" style="color:#d1fae5">Đi bộ tuần này</span><b>${wp.km.toFixed(1)}/${wp.goals.weekly_km || 15} km</b></div>
+          <div><i class="ring-dot" style="background:#a78bfa"></i><span class="sf-flex" style="color:#ede9fe">Nước hôm nay</span><b>${(wp.waterMl / 1000).toFixed(2)}/${((wp.goals.daily_water || 2000) / 1000).toFixed(1)} L</b></div>
+        </div>
+      </div>
       <div class="hero-metrics">
         <div><small>Tổng ngày tập</small><b>${myStat.days}</b></div>
         <div><small>Chuỗi kỷ lục</small><b>${myStat.best}</b></div>
         <div><small>Đi bộ GPS</small><b>${myStat.walkKm.toFixed(1)} km</b></div>
       </div>
     </div>
+
+    <div class="quick-strip">
+      <button class="quick-btn" id="q-timer"><span>⏱️</span>Nghỉ Gym</button>
+      <button class="quick-btn" id="q-goals"><span>🎯</span>Mục tiêu</button>
+      <button class="quick-btn" id="q-badges"><span>🏆</span>Huy hiệu ${unlockedCount}/${myBadges.length}</button>
+    </div>
+
+    ${renderWaterCardHtml(wp.waterMl, wp.goals.daily_water || 2000)}
 
     ${
       d.hidden_new_items > 0
@@ -430,6 +497,21 @@ function renderCalTab() {
         ${'<div></div>'.repeat(f)}
         ${cells}
       </div>
+      ${(() => {
+        const mPref = `${y}-${String(mo + 1).padStart(2, '0')}-`;
+        const mPs = d.posts.filter((p) => p.user_id === d.me && p.date.startsWith(mPref));
+        const mWs = (d.walks || []).filter((w) => w.user_id === d.me && w.date.startsWith(mPref));
+        const mDays = new Set([...mPs.map((p) => p.date), ...mWs.map((w) => w.date)]).size;
+        const mKm = mWs.reduce((s, w) => s + (+w.distance || 0), 0);
+        const mSteps = mWs.reduce((s, w) => s + (+w.steps || 0), 0);
+        const mCal = mWs.reduce((s, w) => s + (+w.calories || 0), 0);
+        return `<div class="month-recap">
+          <div><b>${mDays}</b><small>Ngày tập T${mo + 1}</small></div>
+          <div><b>${mKm.toFixed(1)}</b><small>km GPS</small></div>
+          <div><b>${mSteps >= 1000 ? (mSteps / 1000).toFixed(1) + 'k' : mSteps}</b><small>Bước chân</small></div>
+          <div><b>${mCal}</b><small>Calo GPS</small></div>
+        </div>`;
+      })()}
     </div>
 
     <div style="display:flex;align-items:center;justify-content:space-between;margin:18px 0 8px">
@@ -492,6 +574,10 @@ function renderAddTab() {
         <div><label class="fld-lbl">Cân nặng (kg)</label><input id="pw" type="number" step="0.1" placeholder="Tuỳ chọn"></div>
         <div><label class="fld-lbl">Chiều cao (cm)</label><input id="ph" type="number" step="0.1" placeholder="Tuỳ chọn"></div>
       </div>
+      <button class="btn-soft btn-full" id="btn-open-gym-builder" style="margin-bottom:10px">
+        🏋️ ${S.draftWorkout.length ? `Chỉnh sửa bài tập Gym (${S.draftWorkout.length} bài)` : 'Thêm chi tiết bài tập Gym (Hiệp × Lần × Tạ)'}
+      </button>
+      ${S.draftWorkout.length ? `<div style="margin-bottom:12px">${renderWorkoutBreakdownHtml(S.draftWorkout, esc)}</div>` : ''}
       <button class="btn-primary btn-full" id="btn-submit-post">Đăng bài lên Drive</button>
       <p id="post-st" class="t-muted t-xs" style="text-align:center;margin:10px 0 0"></p>
     </div>
@@ -544,6 +630,10 @@ function renderBodyTab() {
       </div>
     </div>
 
+    ${renderTdeeCardHtml(l0, me, d.goals)}
+
+    ${renderGymPrCardHtml(d.posts, d.me, esc)}
+
     ${renderChartFooterControls(S, ctx)}
 
     <h3>Cập nhật hôm nay · ${fd(d.today)}</h3>
@@ -562,12 +652,38 @@ function renderBodyTab() {
       <button class="btn-primary btn-full" id="btn-save-body">Lưu chỉ số hôm nay</button>
     </div>
 
-    <h3>Lịch sử 7 ngày gần nhất</h3>
-    ${
-      L.filter((l) => l.date >= weekAgo)
-        .map((l) => `<div class="sf-card sf-row" style="padding:12px 16px;margin:8px 0"><span class="sf-flex" style="font-weight:700">${fd(l.date)}</span><b style="color:var(--blue)">${l.weight} kg</b><span class="t-muted t-sm">${l.height} cm</span></div>`)
-        .join('') || '<p class="t-muted t-sm">Chưa có dữ liệu cân nặng trong 7 ngày gần nhất.</p>'
-    }
+    <div class="sf-row" style="justify-content:space-between;margin:18px 0 8px">
+      <h3 style="margin:0">Lịch sử cân nặng</h3>
+      <div class="ctb" style="margin:0">
+        <button data-bhr="7" class="${S.bodyHistRange === 7 ? 'on' : ''}" style="padding:4px 10px;font-size:11px">7 ngày</button>
+        <button data-bhr="30" class="${S.bodyHistRange === 30 ? 'on' : ''}" style="padding:4px 10px;font-size:11px">30 ngày</button>
+        <button data-bhr="0" class="${S.bodyHistRange === 0 ? 'on' : ''}" style="padding:4px 10px;font-size:11px">Tất cả</button>
+      </div>
+    </div>
+    ${(() => {
+      const cutoff = S.bodyHistRange ? wkD(Date.parse(d.today) - (S.bodyHistRange - 1) * WKD) : '';
+      const filtered = S.bodyHistRange ? L.filter((l) => l.date >= cutoff) : L;
+      if (!filtered.length) return '<p class="t-muted t-sm">Chưa có dữ liệu cân nặng trong khoảng này.</p>';
+      return filtered
+        .map((l) => {
+          const origIdx = L.indexOf(l);
+          const prev = L[origIdx + 1];
+          let deltaHtml = '';
+          if (prev && prev.weight) {
+            const diff = +(l.weight - prev.weight).toFixed(1);
+            const cls = diff < 0 ? 'down' : diff > 0 ? 'up' : 'flat';
+            const txt = diff === 0 ? '0.0' : `${diff > 0 ? '+' : ''}${diff} kg`;
+            deltaHtml = `<span class="delta-pill ${cls}">${txt}</span>`;
+          }
+          return `<div class="sf-card sf-row" style="padding:12px 16px;margin:8px 0">
+            <span class="sf-flex" style="font-weight:700">${fd(l.date)}</span>
+            ${deltaHtml}
+            <b style="color:var(--blue)">${l.weight} kg</b>
+            <span class="t-muted t-sm">${l.height} cm</span>
+          </div>`;
+        })
+        .join('');
+    })()}
   `;
 }
 
@@ -741,6 +857,8 @@ function renderRankTab() {
           : '<div class="sf-card t-muted t-sm" style="text-align:center;padding:24px">Chưa có buổi đi bộ GPS nào. Vào tab Đi bộ để bắt đầu!</div>'
       }
     `;
+  } else if (S.rk === 'challenges') {
+    bodyHtml = renderChallengesHtml(d, ctx);
   } else {
     const L = d.users
       .map((u) => ({ u, ...userStats(u.id) }))
@@ -764,24 +882,34 @@ function renderRankTab() {
   return `
     ${topBarHtml()}
     <h2>Xếp hạng &amp; Kỷ lục</h2>
-    <div class="tabs">
+    <div class="tabs tabs-5">
       <button class="${S.rk === 'streak' ? 'on' : ''}" data-rk="streak">Chuỗi</button>
       <button class="${S.rk === 'days' ? 'on' : ''}" data-rk="days">Ngày tập</button>
       <button class="${S.rk === 'walk' ? 'on' : ''}" data-rk="walk">Đi bộ</button>
       <button class="${S.rk === 'rec' ? 'on' : ''}" data-rk="rec">Kỷ lục</button>
+      <button class="${S.rk === 'challenges' ? 'on' : ''}" data-rk="challenges">Thử thách</button>
     </div>
     ${bodyHtml}
   `;
 }
 
-/* ===== PROFILE TAB & SUBPAGES (Screenshot 3 Clean Pastel Icon Rows!) ===== */
+/* ===== PROFILE TAB & SUBPAGES ===== */
 function renderProfileTab() {
   const d = store.data;
+  if (S.sub === 'badges') {
+    const badges = computeBadges(d, d.me, userStats(d.me));
+    return renderBadgesPageHtml(badges, esc);
+  }
   if (S.sub === 'album') {
-    const ps = d.posts.filter((p) => p.user_id === d.me).sort((a, b) => b.date.localeCompare(a.date) || b.created - a.created);
+    const q = (S.albumQuery || '').trim().toLowerCase();
+    const allPs = d.posts.filter((p) => p.user_id === d.me).sort((a, b) => b.date.localeCompare(a.date) || b.created - a.created);
+    const ps = q
+      ? allPs.filter((p) => `${p.title || ''} ${p.note || ''} ${p.date || ''}`.toLowerCase().includes(q))
+      : allPs;
     const totalImgs = ps.reduce((s, p) => s + parseImgs(p).length, 0);
     return `
       <div class="sub-hd"><button id="sub-back">‹</button><h2>Album ảnh (${totalImgs})</h2></div>
+      <input id="album-search" placeholder="🔍 Tìm theo tiêu đề, ghi chú, ngày..." value="${esc(S.albumQuery || '')}" style="margin-bottom:12px">
       ${
         ps.length
           ? `<div class="alg pg">${ps
@@ -794,7 +922,7 @@ function renderProfileTab() {
                 }</div>`;
               })
               .join('')}</div>`
-          : '<div class="sf-card t-muted t-sm" style="text-align:center;padding:24px">Bạn chưa đăng ảnh nào.</div>'
+          : '<div class="sf-card t-muted t-sm" style="text-align:center;padding:24px">Không tìm thấy ảnh nào phù hợp.</div>'
       }
     `;
   }
@@ -815,7 +943,13 @@ function renderProfileTab() {
   }
 
   if (S.sub === 'walkhist') {
-    const ws = (d.walks || []).filter((w) => w.user_id === d.me).sort((a, b) => b.started - a.started);
+    const q = (S.walkQuery || '').trim().toLowerCase();
+    const allWs = (d.walks || []).filter((w) => w.user_id === d.me).sort((a, b) => b.started - a.started);
+    const ws = allWs.filter((w) => {
+      if (S.walkFilter && S.walkFilter !== 'ALL' && (w.activity || 'Walk') !== S.walkFilter) return false;
+      if (q && !`${w.activity || ''} ${w.date || ''} ${w.note || ''}`.toLowerCase().includes(q)) return false;
+      return true;
+    });
     const totKm = ws.reduce((s, w) => s + (+w.distance || 0), 0);
     const totSteps = ws.reduce((s, w) => s + (+w.steps || 0), 0);
     return `
@@ -826,7 +960,13 @@ function renderProfileTab() {
           <div><div style="font-size:28px;font-weight:900">${totSteps.toLocaleString('vi-VN')}</div><div style="font-size:12px;opacity:.85">Tổng số bước</div></div>
         </div>
       </div>
-      ${ws.length ? ws.map(renderWalkMiniCard).join('') : '<div class="sf-card t-muted t-sm" style="text-align:center;padding:24px">Chưa có buổi đi bộ GPS nào.</div>'}
+      <div class="ctb" style="margin:0 0 8px">
+        ${['ALL', 'Walk', 'Run', 'Hike', 'Cycle']
+          .map((a) => `<button data-wf="${a}" class="${(S.walkFilter || 'ALL') === a ? 'on' : ''}">${a === 'ALL' ? 'Tất cả' : a}</button>`)
+          .join('')}
+      </div>
+      <input id="walk-search" placeholder="🔍 Tìm theo ngày, bộ môn, ghi chú..." value="${esc(S.walkQuery || '')}" style="margin-bottom:10px">
+      ${ws.length ? ws.map(renderWalkMiniCard).join('') : '<div class="sf-card t-muted t-sm" style="text-align:center;padding:24px">Không có buổi đi bộ nào khớp bộ lọc.</div>'}
     `;
   }
 
@@ -914,6 +1054,22 @@ function renderProfileTab() {
       <div class="sf-row-end">${(d.groups || []).length} nhóm ›</div>
     </div>
 
+    ${(() => {
+      const bdg = computeBadges(d, d.me, userStats(d.me));
+      const un = bdg.filter((x) => x.unlocked).length;
+      return `<div class="sf-link-row" id="go-badges">
+        <div class="sf-ico amber">🏆</div>
+        <div class="sf-row-mid"><b>Thành tích &amp; Huy hiệu</b><span>16 danh hiệu luyện tập &amp; đi bộ GPS</span></div>
+        <div class="sf-row-end">${un}/${bdg.length} ›</div>
+      </div>`;
+    })()}
+
+    <div class="sf-link-row" id="go-goals">
+      <div class="sf-ico teal">🎯</div>
+      <div class="sf-row-mid"><b>Mục tiêu cá nhân</b><span>${d.goals?.weekly_days || 5} buổi/tuần · ${d.goals?.weekly_km || 15} km · ${(d.goals?.daily_water || 2000) / 1000}L nước</span></div>
+      <div class="sf-row-end">Sửa ›</div>
+    </div>
+
     <div class="sf-link-row" id="go-walkhist">
       <div class="sf-ico teal">🗺️</div>
       <div class="sf-row-mid"><b>Lịch sử đi bộ GPS</b><span>Bản đồ lộ trình &amp; thống kê chi tiết</span></div>
@@ -931,6 +1087,8 @@ function renderProfileTab() {
       <div class="sf-row-mid"><b>Wrapped cũ</b><span>Xem lại tổng kết các tuần trước</span></div>
       <div class="sf-row-end">${wkData(d, 0).maxK} tuần ›</div>
     </div>
+
+    ${renderHeatmapHtml(d, d.me)}
 
     <div class="sf-card">
       <div class="sf-row" style="margin-bottom:8px">
@@ -958,6 +1116,12 @@ function renderProfileTab() {
       <div class="t-muted t-xs" style="margin-bottom:8px">${fr.length} ngày có ảnh${fr.length < 2 ? ' (cần tối thiểu 2 ngày)' : ''}</div>
       <button class="btn-primary btn-full" id="btn-gen-vid" ${fr.length < 2 ? 'disabled' : ''}>Tạo video quá trình</button>
       <div id="vid-st" class="t-muted t-xs" style="margin-top:6px"></div>
+    </div>
+
+    <div class="sf-link-row" id="btn-toggle-oled">
+      <div class="sf-ico sky">🌙</div>
+      <div class="sf-row-mid"><b>Chế độ nền đen OLED</b><span>Tiết kiệm pin tối đa trên màn AMOLED Android</span></div>
+      <div class="sf-row-end">${S.oledMode ? 'Đang bật ✓' : 'Đang tắt'}</div>
     </div>
 
     <div class="sf-card">
@@ -1123,9 +1287,14 @@ function render(keepScroll = false) {
   }
 
   if (S.loading && !store.data.me) {
-    A.innerHTML = `<div style="min-height:80vh;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:12px">
-      <img src="./icon-192.png" style="width:68px;height:68px;border-radius:20px">
-      <div class="t-muted t-sm">Đang đồng bộ dữ liệu ShareFit...</div>
+    A.innerHTML = `<div style="padding-top:24px">
+      <div class="sf-row" style="justify-content:center;margin-bottom:14px">
+        <img src="./icon-192.png" style="width:46px;height:46px;border-radius:14px">
+        <div class="t-muted t-sm">Đang đồng bộ dữ liệu ShareFit...</div>
+      </div>
+      <div class="skel-card" style="height:175px"></div>
+      <div class="skel-card" style="height:88px"></div>
+      <div class="skel-card" style="height:220px"></div>
     </div>`;
     return;
   }
@@ -1163,6 +1332,29 @@ function render(keepScroll = false) {
     S.sub = 'groups';
     render();
   });
+  $('#btn-open-notifs')?.addEventListener('click', () => {
+    hapticLight();
+    openNotificationsModal(store.data, ctx, (it) => {
+      if (it.type === 'walk') {
+        const w = (store.data.walks || []).find((x) => String(x.id) === String(it.id));
+        if (w) openWalkSummary(w, ctx);
+      } else if (it.type === 'post') {
+        const p = (store.data.posts || []).find((x) => String(x.id) === String(it.id));
+        if (p) {
+          S.tab = 'cal';
+          S.sel = p.date;
+          S.mon = new Date(p.date + 'T00:00');
+          S.cm[p.id] = true;
+          render();
+        }
+      } else if (it.type === 'challenge') {
+        S.tab = 'rank';
+        S.rk = 'challenges';
+        render();
+      }
+    });
+    render(true);
+  });
   $('#sub-back')?.addEventListener('click', () => {
     S.sub = null;
     render();
@@ -1193,11 +1385,62 @@ function render(keepScroll = false) {
   else if (S.tab === 'me') bindProfileEvents();
 }
 
+function openGoalsHelper() {
+  openGoalsModal(
+    store.data.goals,
+    async (payload) => {
+      await store.saveGoals(payload);
+      hapticSuccess();
+      render(true);
+      toast('Đã lưu mục tiêu cá nhân! 🎯');
+    },
+    ctx
+  );
+}
+
 function bindCalEvents() {
   $('#inline-upd-link')?.addEventListener('click', (e) => {
     e.preventDefault();
     if (S.pendingUpdate) openUpdateModal(S.pendingUpdate);
   });
+  $('#hero-rings-tap')?.addEventListener('click', () => {
+    hapticLight();
+    openGoalsHelper();
+  });
+  $('#q-timer')?.addEventListener('click', () => {
+    hapticLight();
+    openRestTimerModal(ctx);
+  });
+  $('#q-goals')?.addEventListener('click', () => {
+    hapticLight();
+    openGoalsHelper();
+  });
+  $('#q-badges')?.addEventListener('click', () => {
+    hapticLight();
+    S.tab = 'me';
+    S.sub = 'badges';
+    render();
+  });
+
+  const adjustWater = async (delta) => {
+    hapticLight();
+    const wp = computeWeeklyProgress(store.data, store.data.me);
+    const next = Math.max(0, wp.waterMl + delta);
+    try {
+      await store.setWater(next);
+      render(true);
+      if (next >= (wp.goals.daily_water || 2000) && wp.waterMl < (wp.goals.daily_water || 2000)) {
+        hapticSuccess();
+        toast('💧 Tuyệt vời! Bạn đã uống đủ nước hôm nay!');
+      }
+    } catch (err) {
+      toast(err.message || 'Lỗi lưu lượng nước');
+    }
+  };
+  $('#btn-water-250')?.addEventListener('click', () => adjustWater(250));
+  $('#btn-water-500')?.addEventListener('click', () => adjustWater(500));
+  $('#btn-water-minus')?.addEventListener('click', () => adjustWater(-250));
+
   $('#open-wrapped-0')?.addEventListener('click', () => openWrapped(store.data, 0, ctx));
   document.querySelectorAll('[data-open-story]').forEach((el) => el.addEventListener('click', () => openStoryViewer(+el.dataset.openStory, ctx)));
   $('#cal-prev')?.addEventListener('click', () => {
@@ -1227,6 +1470,22 @@ function bindCalEvents() {
     S.tab = 'walk';
     render();
   });
+  document.querySelectorAll('[data-rx-post]').forEach((b) =>
+    b.addEventListener('click', async () => {
+      hapticLight();
+      await store.toggleReaction('post', +b.dataset.rxPost, b.dataset.rxEm);
+      render(true);
+    })
+  );
+  document.querySelectorAll('[data-share-post]').forEach((b) =>
+    b.addEventListener('click', async () => {
+      hapticLight();
+      const p = store.data.posts.find((x) => String(x.id) === String(b.dataset.sharePost));
+      if (!p) return;
+      const imgs = parseImgs(p);
+      await sharePostCardPng(p, getUser(p.user_id), userStats(p.user_id).cur, imgs[0], toast);
+    })
+  );
   document.querySelectorAll('[data-like-post]').forEach((b) =>
     b.addEventListener('click', async () => {
       await store.toggleLike(+b.dataset.likePost);
@@ -1283,6 +1542,17 @@ function bindAddEvents() {
     S.selectedFiles = [...e.target.files].slice(0, 10);
     render(true);
   });
+  $('#btn-open-gym-builder')?.addEventListener('click', () => {
+    hapticLight();
+    openGymBuilderModal(
+      S.draftWorkout,
+      (list) => {
+        S.draftWorkout = list;
+        render(true);
+      },
+      ctx
+    );
+  });
   $('#btn-submit-post')?.addEventListener('click', async (e) => {
     const btn = e.currentTarget;
     const st = $('#post-st');
@@ -1301,10 +1571,12 @@ function bindAddEvents() {
           note: $('#no').value,
           weight: +$('#pw').value || null,
           height: +$('#ph').value || null,
+          workout_json: S.draftWorkout.length ? JSON.stringify(S.draftWorkout) : null,
         },
         (msg) => (st.textContent = msg)
       );
       S.selectedFiles = [];
+      S.draftWorkout = [];
       S.pd = null;
       S.sel = d;
       S.mon = new Date(d + 'T00:00');
@@ -1327,6 +1599,17 @@ function bindBodyEvents() {
     S.met = 'b';
     render(true);
   });
+  $('#btn-edit-goals')?.addEventListener('click', () => {
+    hapticLight();
+    openGoalsHelper();
+  });
+  document.querySelectorAll('[data-bhr]').forEach((b) =>
+    b.addEventListener('click', () => {
+      hapticLight();
+      S.bodyHistRange = +b.dataset.bhr;
+      render(true);
+    })
+  );
   $('#btn-save-body')?.addEventListener('click', async () => {
     try {
       await store.saveBody({ weight: +$('#bw').value, height: +$('#bh').value, gender: $('#bg').value });
@@ -1354,9 +1637,85 @@ function bindRankEvents() {
     S.rkWalkMode = 'dur';
     render(true);
   });
+  $('#ch-go-groups')?.addEventListener('click', () => {
+    S.tab = 'me';
+    S.sub = 'groups';
+    render();
+  });
+  $('#btn-new-challenge')?.addEventListener('click', () => {
+    hapticLight();
+    openCreateChallengeModal(
+      store.data.activeGroupId,
+      async (payload) => {
+        await store.createChallenge(payload);
+        hapticSuccess();
+        render(true);
+        toast('Đã tạo thử thách nhóm mới! 🏁');
+      },
+      ctx
+    );
+  });
+  document.querySelectorAll('[data-del-ch]').forEach((b) =>
+    b.addEventListener('click', async () => {
+      if (!confirm('Xoá thử thách này?')) return;
+      await store.deleteChallenge(+b.dataset.delCh);
+      render(true);
+      toast('Đã xoá thử thách');
+    })
+  );
 }
 
 function bindProfileEvents() {
+  if (S.sub === 'badges') {
+    const badges = computeBadges(store.data, store.data.me, userStats(store.data.me));
+    document.querySelectorAll('[data-badge-id]').forEach((el) =>
+      el.addEventListener('click', () => {
+        hapticLight();
+        const b = badges.find((x) => x.id === el.dataset.badgeId);
+        if (b) openBadgeDetailModal(b, ctx);
+      })
+    );
+    return;
+  }
+  if (S.sub === 'album') {
+    const inp = $('#album-search');
+    if (inp) {
+      inp.addEventListener('input', () => {
+        S.albumQuery = inp.value;
+        const pos = inp.selectionStart;
+        render(true);
+        const n = $('#album-search');
+        if (n) {
+          n.focus();
+          try { n.setSelectionRange(pos, pos); } catch (e) {}
+        }
+      });
+    }
+    return;
+  }
+  if (S.sub === 'walkhist') {
+    document.querySelectorAll('[data-wf]').forEach((b) =>
+      b.addEventListener('click', () => {
+        hapticLight();
+        S.walkFilter = b.dataset.wf;
+        render(true);
+      })
+    );
+    const inp = $('#walk-search');
+    if (inp) {
+      inp.addEventListener('input', () => {
+        S.walkQuery = inp.value;
+        const pos = inp.selectionStart;
+        render(true);
+        const n = $('#walk-search');
+        if (n) {
+          n.focus();
+          try { n.setSelectionRange(pos, pos); } catch (e) {}
+        }
+      });
+    }
+    return;
+  }
   if (S.sub === 'wlist') {
     document.querySelectorAll('[data-open-wrapped]').forEach((el) => el.addEventListener('click', () => openWrapped(store.data, +el.dataset.openWrapped, ctx)));
     return;
@@ -1412,6 +1771,23 @@ function bindProfileEvents() {
   $('#go-groups')?.addEventListener('click', () => {
     S.sub = 'groups';
     render();
+  });
+  $('#go-badges')?.addEventListener('click', () => {
+    hapticLight();
+    S.sub = 'badges';
+    render();
+  });
+  $('#go-goals')?.addEventListener('click', () => {
+    hapticLight();
+    openGoalsHelper();
+  });
+  $('#btn-toggle-oled')?.addEventListener('click', () => {
+    hapticLight();
+    S.oledMode = !S.oledMode;
+    localStorage.setItem('sf_oled', S.oledMode ? '1' : '0');
+    applyThemeMode();
+    render(true);
+    toast(S.oledMode ? 'Đã bật nền đen thuần OLED 🌙' : 'Đã về nền Đen Xám Neon');
   });
   $('#go-walkhist')?.addEventListener('click', () => {
     S.sub = 'walkhist';
@@ -1595,33 +1971,258 @@ async function bootstrap() {
   S.installedVersion = vInfo.version;
 
   if (import.meta.env.DEV && new URLSearchParams(location.search).get('__qa') === '1') {
+    const td = todayVN();
+    const yd = yestVN();
+    const demoSvg =
+      'data:image/svg+xml;utf8,' +
+      encodeURIComponent(
+        `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 520"><defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="#0f2847"/><stop offset="100%" stop-color="#1d4ed8"/></linearGradient></defs><rect width="800" height="520" fill="url(#g)"/><circle cx="640" cy="120" r="140" fill="#38bdf8" fill-opacity="0.16"/><text x="400" y="215" text-anchor="middle" fill="#38bdf8" font-family="sans-serif" font-size="26" font-weight="800">SHAREFIT WORKOUT</text><text x="400" y="280" text-anchor="middle" fill="#ffffff" font-family="sans-serif" font-size="44" font-weight="900">Push Day · 67.2 kg</text><text x="400" y="332" text-anchor="middle" fill="#cbd5e1" font-family="sans-serif" font-size="22">3 bài tập · 2.940 kg Volume</text></svg>`
+      );
     store.token = 'dev_qa';
     store.data = {
       me: 'u1',
-      activeGroupId: null,
-      today: todayVN(),
+      activeGroupId: 1,
+      today: td,
       now: Date.now(),
-      groups: [{ id: 1, code: 'SF8K2M', name: 'Hội chạy bộ sáng', member_count: 3 }],
-      users: [{ id: 'u1', name: 'Tombin20', avatar: '', gender: 'Nam' }],
-      posts: [],
-      walks: [{
-        id: 10, user_id: 'u1', date: todayVN(), activity: 'Walk',
-        started: Date.now() - 3600000, duration: 2140, distance: 3.45,
-        steps: 4620, calories: 215, elev_gain: 18, avg_pace: 620,
-        route: JSON.stringify([[21.0285, 105.8542], [21.031, 105.856], [21.033, 105.852]]),
-        note: '', created: Date.now(),
-      }],
+      groups: [{ id: 1, code: 'SF8K2M', name: 'Hội chạy bộ sáng', member_count: 2 }],
+      users: [
+        { id: 'u1', name: 'Tombin20', avatar: '', gender: 'Nam' },
+        { id: 'u2', name: 'Minh Anh', avatar: '', gender: 'Nữ' },
+      ],
+      posts: [
+        {
+          id: 101,
+          user_id: 'u1',
+          date: td,
+          img: demoSvg,
+          imgs: JSON.stringify([demoSvg]),
+          weight: 67.2,
+          height: 172,
+          title: 'Buổi đẩy ngực & vai cực cháy',
+          note: 'Lên tạ mới 60kg Bench Press khá mượt!',
+          workout_json: JSON.stringify([
+            { name: 'Đẩy ngực ngang (Bench Press)', sets: 4, reps: 8, kg: 60 },
+            { name: 'Đẩy vai tạ đơn', sets: 3, reps: 10, kg: 16 },
+            { name: 'Ép ngực cáp (Cable Fly)', sets: 3, reps: 12, kg: 15 },
+          ]),
+          created: Date.now() - 1800000,
+        },
+        {
+          id: 102,
+          user_id: 'u2',
+          date: yd,
+          img: demoSvg,
+          imgs: JSON.stringify([demoSvg]),
+          weight: 54.0,
+          height: 163,
+          title: 'Cardio nhẹ buổi sáng',
+          note: 'Giữ chuỗi 5 ngày liên tiếp!',
+          workout_json: null,
+          created: Date.now() - 86400000,
+        },
+      ],
+      walks: [
+        {
+          id: 10,
+          user_id: 'u1',
+          date: td,
+          activity: 'Walk',
+          started: Date.now() - 3600000,
+          duration: 2140,
+          distance: 3.45,
+          steps: 4620,
+          calories: 215,
+          elev_gain: 18,
+          avg_pace: 620,
+          route: JSON.stringify([
+            [21.0285, 105.8542],
+            [21.0298, 105.8551],
+            [21.031, 105.856],
+            [21.0322, 105.8545],
+            [21.033, 105.852],
+            [21.0312, 105.8515],
+            [21.0292, 105.853],
+          ]),
+          splits: JSON.stringify([
+            { km: 1, pace: 605, duration: 605 },
+            { km: 2, pace: 582, duration: 582 },
+            { km: 3, pace: 645, duration: 645 },
+          ]),
+          elev_profile: JSON.stringify([
+            { km: 0, alt: 12, spd: 5.2 },
+            { km: 0.5, alt: 16, spd: 5.8 },
+            { km: 1.0, alt: 22, spd: 6.0 },
+            { km: 1.5, alt: 19, spd: 6.1 },
+            { km: 2.0, alt: 28, spd: 6.2 },
+            { km: 2.5, alt: 24, spd: 5.6 },
+            { km: 3.0, alt: 30, spd: 5.4 },
+            { km: 3.45, alt: 26, spd: 5.5 },
+          ]),
+          note: 'Đi bộ quanh Hồ Gươm chiều mát',
+          created: Date.now() - 1200000,
+        },
+        {
+          id: 11,
+          user_id: 'u2',
+          date: yd,
+          activity: 'Run',
+          started: Date.now() - 90000000,
+          duration: 1820,
+          distance: 5.12,
+          steps: 6450,
+          calories: 360,
+          elev_gain: 24,
+          avg_pace: 355,
+          route: JSON.stringify([
+            [21.0245, 105.8412],
+            [21.0275, 105.8435],
+            [21.0295, 105.8418],
+          ]),
+          splits: JSON.stringify([
+            { km: 1, pace: 350, duration: 350 },
+            { km: 2, pace: 342, duration: 342 },
+            { km: 3, pace: 360, duration: 360 },
+            { km: 4, pace: 358, duration: 358 },
+            { km: 5, pace: 348, duration: 348 },
+          ]),
+          elev_profile: JSON.stringify([
+            { km: 0, alt: 10, spd: 9.8 },
+            { km: 2.5, alt: 24, spd: 10.2 },
+            { km: 5.12, alt: 18, spd: 10.0 },
+          ]),
+          note: '',
+          created: Date.now() - 88000000,
+        },
+      ],
       logs: [
         { user_id: 'u1', date: '2026-12-18', weight: 68.5, height: 172 },
         { user_id: 'u1', date: '2026-12-22', weight: 67.9, height: 172 },
-        { user_id: 'u1', date: todayVN(), weight: 67.2, height: 172 },
+        { user_id: 'u1', date: td, weight: 67.2, height: 172 },
       ],
-      likes: [], comments: [], walk_likes: [], walk_comments: [], hidden_new_items: 0,
+      goals: { weekly_days: 5, weekly_km: 15, daily_steps: 8000, daily_water: 2000, target_weight: 64.5, age: 24, activity_lvl: 1.55 },
+      water_logs: [{ date: td, ml: 1250 }],
+      reactions: [
+        { target_type: 'post', target_id: 101, user_id: 'u2', emoji: '🔥', created: Date.now() - 900000 },
+        { target_type: 'post', target_id: 101, user_id: 'u2', emoji: '💪', created: Date.now() - 800000 },
+        { target_type: 'walk', target_id: 10, user_id: 'u2', emoji: '👏', created: Date.now() - 600000 },
+      ],
+      challenges: [
+        {
+          id: 501,
+          group_id: 1,
+          creator_id: 'u1',
+          title: 'Đua đi bộ 15km tuần cuối năm',
+          metric: 'km',
+          target: 15,
+          start_date: '2026-12-20',
+          end_date: '2026-12-31',
+          created: Date.now() - 7200000,
+        },
+      ],
+      likes: [],
+      comments: [{ id: 1, post_id: 101, user_id: 'u2', text: 'Tạ lên đều quá bạn ơi! 🔥', created: Date.now() - 500000 }],
+      walk_likes: [],
+      walk_comments: [{ id: 1, walk_id: 10, user_id: 'u2', text: 'Pace đi bộ đẹp ghê!', created: Date.now() - 400000 }],
+      hidden_new_items: 0,
     };
-    S.sel = todayVN();
+    // DEV-only in-memory API handler so QA clicks work without hitting production server
+    store.pull = async () => store.data;
+    store.api = async (path, opts = {}) => {
+      const b = opts.body || {};
+      if (path === 'goals' && opts.method === 'PUT') {
+        store.data.goals = { ...store.data.goals, ...b };
+        return { ok: true };
+      }
+      if (path === 'water' && opts.method === 'POST') return { ok: true };
+      if (path === 'react' && opts.method === 'POST') {
+        const idx = store.data.reactions.findIndex(
+          (r) => r.target_type === b.target_type && r.target_id === b.target_id && r.user_id === 'u1' && r.emoji === b.emoji
+        );
+        if (idx >= 0) store.data.reactions.splice(idx, 1);
+        else store.data.reactions.push({ ...b, user_id: 'u1', created: Date.now() });
+        return { ok: true };
+      }
+      if (path === 'challenges' && opts.method === 'POST') {
+        store.data.challenges.unshift({
+          id: Date.now(),
+          group_id: b.group_id,
+          creator_id: 'u1',
+          title: b.title,
+          metric: b.metric,
+          target: b.target,
+          start_date: td,
+          end_date: wkD(Date.parse(td) + (b.duration_days || 7) * WKD),
+          created: Date.now(),
+        });
+        return { ok: true };
+      }
+      if (path.startsWith('challenges/') && opts.method === 'DELETE') {
+        const cid = +path.split('/')[1];
+        store.data.challenges = store.data.challenges.filter((c) => c.id !== cid);
+        return { ok: true };
+      }
+      return { ok: true };
+    };
+    S.sel = td;
     render();
     return;
   }
+
+  /* Pull-to-refresh gesture */
+  (() => {
+    let ptrStartY = 0;
+    let ptrActive = false;
+    const pill = document.createElement('div');
+    pill.className = 'ptr-pill';
+    pill.textContent = '↓ Kéo để đồng bộ';
+    document.body.appendChild(pill);
+
+    window.addEventListener(
+      'touchstart',
+      (e) => {
+        if (window.scrollY <= 0 && S.tab !== 'walk' && !overlayStack.length && store.isLoggedIn()) {
+          ptrStartY = e.touches[0].clientY;
+          ptrActive = true;
+        }
+      },
+      { passive: true }
+    );
+    window.addEventListener(
+      'touchmove',
+      (e) => {
+        if (!ptrActive) return;
+        const dy = e.touches[0].clientY - ptrStartY;
+        if (dy > 38 && window.scrollY <= 0) {
+          pill.classList.add('show');
+          pill.textContent = dy > 82 ? '↻ Thả ra để đồng bộ ngay' : '↓ Kéo xuống để đồng bộ';
+        } else {
+          pill.classList.remove('show');
+        }
+      },
+      { passive: true }
+    );
+    window.addEventListener(
+      'touchend',
+      async (e) => {
+        if (!ptrActive) return;
+        ptrActive = false;
+        const dy = (e.changedTouches[0]?.clientY || 0) - ptrStartY;
+        if (dy > 82 && window.scrollY <= 0) {
+          hapticMedium();
+          pill.textContent = '↻ Đang đồng bộ...';
+          try {
+            await store.pull();
+            render(true);
+            toast('Đã cập nhật dữ liệu mới nhất!');
+          } catch (err) {
+            toast('Không đồng bộ được: ' + (err.message || err));
+          }
+        }
+        pill.classList.remove('show');
+      },
+      { passive: true }
+    );
+  })();
 
   if (store.isLoggedIn()) {
     S.loading = true;
