@@ -65,13 +65,24 @@ public class WalkTrackerPlugin extends Plugin implements SensorEventListener {
     private LocationCallback previewLocCallback;
     private boolean previewLocRunning = false;
 
-    // Preview hardware True-North compass (used only while idle; Service handles it during tracking!)
+    // Preview Sensor-Fused Kalman + PDR Step-Detector + True-North Compass
+    // Gives the EXACT same 1-step smooth glide even BEFORE pressing START WORKOUT!
+    private final Object previewLock = new Object();
+    private double pvLat = Double.NaN;
+    private double pvLng = Double.NaN;
+    private double pvVar = -1.0;
+    private long pvLastTs = 0L;
+    private long pvLastStepMs = 0L;
+    private float pvLastAcc = 12f;
+    private double pvHeightCm = 168.0;
+
     private SensorManager sensorManager;
-    private boolean compassRunning = false;
+    private boolean previewSensorsRunning = false;
     private final float[] rotMat = new float[9];
     private final float[] remapMat = new float[9];
     private final float[] orientation = new float[3];
     private float previewDeclination = 0f;
+    private boolean hasPreviewDecl = false;
     private float smoothHeading = Float.NaN;
     private float lastSentHeading = Float.NaN;
     private long lastHeadingEmitMs = 0L;
@@ -95,18 +106,8 @@ public class WalkTrackerPlugin extends Plugin implements SensorEventListener {
             @Override
             public void onLocationResult(@NonNull LocationResult result) {
                 if (WalkTrackingService.isTrackingActive()) return;
-                Location loc = result.getLastLocation();
-                if (loc != null && (!loc.hasAccuracy() || loc.getAccuracy() <= 24f)) {
-                    try {
-                        GeomagneticField gf = new GeomagneticField(
-                            (float) loc.getLatitude(),
-                            (float) loc.getLongitude(),
-                            loc.hasAltitude() ? (float) loc.getAltitude() : 0f,
-                            System.currentTimeMillis()
-                        );
-                        previewDeclination = gf.getDeclination();
-                    } catch (Exception ignored) {}
-                    notifyListeners("previewLocation", locToJson(loc));
+                for (Location raw : result.getLocations()) {
+                    if (raw != null) handlePreviewGps(raw);
                 }
             }
         };
@@ -116,8 +117,86 @@ public class WalkTrackerPlugin extends Plugin implements SensorEventListener {
     @Override
     protected void handleOnDestroy() {
         stopPreviewInternal();
-        stopCompassInternal();
+        stopPreviewSensorsInternal();
         super.handleOnDestroy();
+    }
+
+    private void handlePreviewGps(Location raw) {
+        float acc = raw.hasAccuracy() ? raw.getAccuracy() : 25f;
+        if (acc > 24f) return;
+        long now = raw.getTime() > 0 ? raw.getTime() : System.currentTimeMillis();
+        float spd = raw.hasSpeed() ? raw.getSpeed() : 0f;
+
+        if (!hasPreviewDecl) {
+            try {
+                GeomagneticField gf = new GeomagneticField(
+                    (float) raw.getLatitude(),
+                    (float) raw.getLongitude(),
+                    raw.hasAltitude() ? (float) raw.getAltitude() : 0f,
+                    now
+                );
+                previewDeclination = gf.getDeclination();
+                hasPreviewDecl = true;
+            } catch (Exception ignored) {}
+        }
+
+        Location out = new Location(raw);
+        synchronized (previewLock) {
+            pvLastAcc = acc;
+            float effAcc = Math.max(2.5f, acc);
+            boolean stepped = (now - pvLastStepMs) <= 2000L;
+            if (pvVar < 0.0) {
+                pvLat = raw.getLatitude();
+                pvLng = raw.getLongitude();
+                pvVar = effAcc * effAcc;
+                pvLastTs = now;
+            } else {
+                long dtMs = Math.max(0L, now - pvLastTs);
+                if (dtMs > 0L) {
+                    double q = (!stepped && spd < 0.45f) ? 0.18 : Math.max(1.0, Math.min(7.5, spd > 0.5f ? spd * 1.15 : 1.35));
+                    pvVar = Math.min(effAcc * effAcc * 2.0, pvVar + (dtMs / 1000.0) * q * q);
+                    pvLastTs = now;
+                }
+                double k = pvVar / (pvVar + effAcc * effAcc);
+                if (stepped && effAcc > 6.0f) k = Math.min(k, 0.32);
+                else if (!stepped && spd < 0.45f && effAcc > 8.0f) k = Math.min(k, 0.12);
+                pvLat += k * (raw.getLatitude() - pvLat);
+                pvLng += k * (raw.getLongitude() - pvLng);
+                pvVar = Math.max(1.5, (1.0 - k) * pvVar);
+            }
+            out.setLatitude(pvLat);
+            out.setLongitude(pvLng);
+        }
+        notifyListeners("previewLocation", locToJson(out));
+    }
+
+    private void handlePreviewFootstep() {
+        if (WalkTrackingService.isTrackingActive()) return;
+        long now = System.currentTimeMillis();
+        Location predLoc = null;
+        synchronized (previewLock) {
+            if (now - pvLastStepMs < 240L) return;
+            pvLastStepMs = now;
+            if (pvVar >= 0.0 && !Double.isNaN(pvLat) && !Float.isNaN(smoothHeading)) {
+                double stride = Math.max(1.30, Math.min(2.15, pvHeightCm / 100.0)) * 0.415;
+                double rad = Math.toRadians(smoothHeading);
+                double cosLat = Math.max(0.15, Math.cos(Math.toRadians(pvLat)));
+                pvLat += (stride * Math.cos(rad)) / 111320.0;
+                pvLng += (stride * Math.sin(rad)) / (111320.0 * cosLat);
+                pvVar = Math.min(36.0, pvVar + 0.18);
+                pvLastTs = now;
+
+                predLoc = new Location("pdr_preview");
+                predLoc.setLatitude(pvLat);
+                predLoc.setLongitude(pvLng);
+                predLoc.setAccuracy(Math.min(pvLastAcc, 6.0f));
+                predLoc.setBearing(smoothHeading);
+                predLoc.setTime(now);
+            }
+        }
+        if (predLoc != null) {
+            notifyListeners("previewLocation", locToJson(predLoc));
+        }
     }
 
     private void attachServiceCallback() {
@@ -155,12 +234,14 @@ public class WalkTrackerPlugin extends Plugin implements SensorEventListener {
 
     @PluginMethod
     public void startPreview(PluginCall call) {
+        Double hCm = call.getDouble("heightCm");
+        if (hCm != null && hCm >= 120.0 && hCm <= 230.0) pvHeightCm = hCm;
         if (!WalkTrackingService.isTrackingActive()) {
-            startCompassInternal();
+            startPreviewSensorsInternal();
             if (hasLocationPerm() && !previewLocRunning && previewFusedClient != null) {
                 try {
-                    LocationRequest req = new LocationRequest.Builder(Priority.PRIORITY_HIGH_ACCURACY, 750L)
-                        .setMinUpdateIntervalMillis(400L)
+                    LocationRequest req = new LocationRequest.Builder(Priority.PRIORITY_HIGH_ACCURACY, 500L)
+                        .setMinUpdateIntervalMillis(300L)
                         .setMaxUpdateDelayMillis(0L)
                         .setMinUpdateDistanceMeters(0f)
                         .setGranularity(Granularity.GRANULARITY_FINE)
@@ -177,7 +258,7 @@ public class WalkTrackerPlugin extends Plugin implements SensorEventListener {
     @PluginMethod
     public void stopPreview(PluginCall call) {
         stopPreviewInternal();
-        stopCompassInternal();
+        stopPreviewSensorsInternal();
         call.resolve(new JSObject().put("stopped", true));
     }
 
@@ -190,24 +271,31 @@ public class WalkTrackerPlugin extends Plugin implements SensorEventListener {
         }
     }
 
-    private void startCompassInternal() {
-        if (compassRunning) return;
+    private void startPreviewSensorsInternal() {
+        if (previewSensorsRunning) return;
         sensorManager = (SensorManager) getContext().getSystemService(Context.SENSOR_SERVICE);
         if (sensorManager == null) return;
         Sensor rot = sensorManager.getDefaultSensor(Sensor.TYPE_ROTATION_VECTOR);
         if (rot == null) rot = sensorManager.getDefaultSensor(Sensor.TYPE_GEOMAGNETIC_ROTATION_VECTOR);
         if (rot != null) {
             sensorManager.registerListener(this, rot, SensorManager.SENSOR_DELAY_GAME);
-            compassRunning = true;
+            previewSensorsRunning = true;
+        }
+        Sensor stepDet = sensorManager.getDefaultSensor(Sensor.TYPE_STEP_DETECTOR);
+        if (stepDet != null) {
+            try {
+                sensorManager.registerListener(this, stepDet, SensorManager.SENSOR_DELAY_FASTEST);
+                previewSensorsRunning = true;
+            } catch (Exception ignored) {}
         }
     }
 
-    private void stopCompassInternal() {
-        if (compassRunning && sensorManager != null) {
+    private void stopPreviewSensorsInternal() {
+        if (previewSensorsRunning && sensorManager != null) {
             try {
                 sensorManager.unregisterListener(this);
             } catch (Exception ignored) {}
-            compassRunning = false;
+            previewSensorsRunning = false;
             smoothHeading = Float.NaN;
             lastSentHeading = Float.NaN;
         }
@@ -215,8 +303,12 @@ public class WalkTrackerPlugin extends Plugin implements SensorEventListener {
 
     @Override
     public void onSensorChanged(SensorEvent event) {
-        if (WalkTrackingService.isTrackingActive()) return; // Service owns compass during active tracking
+        if (WalkTrackingService.isTrackingActive()) return;
         int type = event.sensor.getType();
+        if (type == Sensor.TYPE_STEP_DETECTOR) {
+            handlePreviewFootstep();
+            return;
+        }
         if ((type != Sensor.TYPE_ROTATION_VECTOR && type != Sensor.TYPE_GEOMAGNETIC_ROTATION_VECTOR) || event.values == null) return;
 
         SensorManager.getRotationMatrixFromVector(rotMat, event.values);
@@ -390,7 +482,7 @@ public class WalkTrackerPlugin extends Plugin implements SensorEventListener {
         boolean reset = call.getBoolean("reset", true);
         Double heightCm = call.getDouble("heightCm");
         stopPreviewInternal();
-        stopCompassInternal(); // Service runs True-North compass + step detector now!
+        stopPreviewSensorsInternal();
         attachServiceCallback();
 
         Intent intent = new Intent(getContext(), WalkTrackingService.class);

@@ -2137,12 +2137,21 @@ async function bootstrap() {
     });
 
     CapApp.addListener('appStateChange', async ({ isActive }) => {
-      if (isActive && store.isLoggedIn()) {
+      if (!store.isLoggedIn()) return;
+      if (isActive) {
         const res = await walkEngine.syncFromNative();
         if (res.openWalkRequested) {
           S.tab = 'walk';
           S.sub = null;
           render();
+        } else if (!res.active) {
+          // App returned to foreground without active workout -> warm live GPS + compass immediately!
+          walkEngine.startPreviewGps(getMyLatestBody()?.height);
+        }
+      } else {
+        // App went to background: pause preview GPS ONLY if no active workout is recording!
+        if (walkEngine.status === 'idle') {
+          walkEngine.stopPreviewGps();
         }
       }
     });
@@ -2384,6 +2393,11 @@ async function bootstrap() {
         return { ok: true };
       }
       if (path === 'water' && opts.method === 'POST') return { ok: true };
+      if (path === 'walks' && opts.method === 'POST') {
+        const nid = Date.now();
+        store.data.walks.unshift({ id: nid, user_id: 'u1', ...b, created: Date.now() });
+        return { ok: true, id: nid };
+      }
       if (path === 'checkin' && opts.method === 'POST') {
         store.data.checkins = [{ date: td, ...b }, ...(store.data.checkins || []).filter((c) => c.date !== td)];
         return { ok: true };
@@ -2528,6 +2542,9 @@ async function bootstrap() {
     if (nat.openWalkRequested || nat.active) {
       S.tab = 'walk';
       S.sub = null;
+    } else {
+      // Auto-warm live GPS + PDR + compass on app open so position is instant on Walk map!
+      walkEngine.startPreviewGps(getMyLatestBody()?.height);
     }
   }
   render();

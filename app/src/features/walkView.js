@@ -621,11 +621,16 @@ function bindWalkActionButtons(ctx) {
     hapticMedium();
     const snap = walkEngine.getSnapshot();
     if (snap.elapsedSec < 5 && snap.distanceKm < 0.01) {
-      if (confirm('Buổi tập còn quá ngắn. Bạn muốn huỷ bỏ?')) await walkEngine.discard();
+      if (confirm('Buổi tập còn quá ngắn. Bạn muốn huỷ bỏ?')) {
+        showExpandedStats = false;
+        await walkEngine.discard();
+        ctx.render(true);
+      }
       return;
     }
     if (!confirm(`Kết thúc và lưu buổi ${snap.activity} (${formatKm(snap.distanceKm)} km · ${formatDuration(snap.elapsedSec)})?`)) return;
     try {
+      showExpandedStats = false;
       const payload = await walkEngine.finish();
       const saved = await store.addWalk(payload);
       ctx.toast('Đã lưu buổi đi bộ vào lịch & Google Drive!');
@@ -648,7 +653,8 @@ export function unmountLiveWalkMap() {
     liveHeadingUnsub();
     liveHeadingUnsub = null;
   }
-  walkEngine.stopPreviewGps();
+  // Keep warm preview GPS running while user navigates other tabs inside ShareFit!
+  // Preview GPS pauses automatically only when app goes to background without an active workout.
   if (liveMap) {
     liveMap.remove();
     liveMap = null;
@@ -872,6 +878,10 @@ export async function openWalkSummary(walk, ctx) {
         <div class="ws-stat"><b>${Math.round(walk.elev_gain || 0)} m</b><small>El. Gain</small></div>
       </div>
 
+      <button class="btn-primary btn-full" id="ws-share-big" style="margin-top:14px;display:flex;align-items:center;justify-content:center;gap:8px;font-size:14.5px">
+        📸 Tạo ảnh khoe &amp; Chia sẻ thành tích
+      </button>
+
       ${renderSplitsHtml(splits)}
       ${renderElevProfileHtml(elevProfile)}
       <div class="ws-social" id="ws-social"></div>
@@ -893,7 +903,11 @@ export async function openWalkSummary(walk, ctx) {
     ctx.render(true);
     ctx.toast('Đã xoá buổi đi bộ');
   });
-  ov.querySelector('#ws-share')?.addEventListener('click', () => exportWalkCardPng(walk, owner, route));
+  ov.querySelector('#ws-share')?.addEventListener('click', () => exportWalkCardPng(walk, owner, route, ctx));
+  ov.querySelector('#ws-share-big')?.addEventListener('click', () => {
+    hapticLight();
+    exportWalkCardPng(walk, owner, route, ctx);
+  });
 
   ctx.pushOverlay('ws', closeWalkSummary);
 
@@ -914,6 +928,7 @@ export async function openWalkSummary(walk, ctx) {
     style: styleObj,
     center,
     zoom: 15,
+    canvasContextAttributes: { preserveDrawingBuffer: true, antialias: true },
     attributionControl: { compact: true },
   });
 
@@ -956,7 +971,7 @@ export async function openWalkSummary(walk, ctx) {
   });
 }
 
-function exportWalkCardPng(walk, owner, route) {
+function exportWalkCardPng(walk, owner, route, ctx) {
   const W = 1080,
     H = 1350;
   const cv = document.createElement('canvas');
@@ -965,26 +980,119 @@ function exportWalkCardPng(walk, owner, route) {
   const g = cv.getContext('2d');
   const F = '"Be Vietnam Pro",system-ui,sans-serif';
 
-  g.fillStyle = '#080c14';
+  // Background gradient
+  const bg = g.createLinearGradient(0, 0, W, H);
+  bg.addColorStop(0, '#070b13');
+  bg.addColorStop(0.55, '#0d1b33');
+  bg.addColorStop(1, '#080c14');
+  g.fillStyle = bg;
   g.fillRect(0, 0, W, H);
-  g.fillStyle = '#121a28';
-  g.fillRect(48, 48, W - 96, 540);
 
-  if (route.length >= 2) {
+  // Rounded map frame (captures real MapLibre map canvas if available, with crisp vector fallback)
+  const mx = 48,
+    my = 52,
+    mw = W - 96,
+    mh = 540,
+    mr = 36;
+  const drawRoundRect = (x, y, w, h, r) => {
+    g.beginPath();
+    g.moveTo(x + r, y);
+    g.arcTo(x + w, y, x + w, y + h, r);
+    g.arcTo(x + w, y + h, x, y + h, r);
+    g.arcTo(x, y + h, x, y, r);
+    g.arcTo(x, y, x + w, y, r);
+    g.closePath();
+  };
+
+  g.save();
+  drawRoundRect(mx, my, mw, mh, mr);
+  g.clip();
+  g.fillStyle = '#121a28';
+  g.fillRect(mx, my, mw, mh);
+
+  let drewRealMap = false;
+  try {
+    const mapCanvas = activeSummaryMap?.getCanvas?.();
+    if (mapCanvas && mapCanvas.width > 0 && mapCanvas.height > 0) {
+      // Sample WebGL canvas to verify it actually has rendered opaque map pixels
+      const probe = document.createElement('canvas');
+      probe.width = 4;
+      probe.height = 4;
+      const pg = probe.getContext('2d');
+      pg.drawImage(mapCanvas, 0, 0, 4, 4);
+      const px = pg.getImageData(0, 0, 4, 4).data;
+      let hasPixels = false;
+      for (let i = 3; i < px.length; i += 4) {
+        if (px[i] > 10) {
+          hasPixels = true;
+          break;
+        }
+      }
+      if (hasPixels) {
+        const sc = Math.max(mw / mapCanvas.width, mh / mapCanvas.height);
+        const dw = mapCanvas.width * sc,
+          dh = mapCanvas.height * sc;
+        const ox = mx + (mw - dw) / 2;
+        const oy = my + (mh - dh) / 2;
+        g.drawImage(mapCanvas, ox, oy, dw, dh);
+        drewRealMap = true;
+        // Overlay crisp Start (green) & Finish (coral) dots projected from MapLibre coordinates!
+        if (route.length >= 2 && activeSummaryMap?.project) {
+          const rect = mapCanvas.getBoundingClientRect();
+          const sx = dw / Math.max(1, rect.width);
+          const sy = dh / Math.max(1, rect.height);
+          const drawPin = (latLng, color, lbl) => {
+            const pt = activeSummaryMap.project(toLngLat(latLng));
+            const pxX = ox + pt.x * sx;
+            const pxY = oy + pt.y * sy;
+            g.fillStyle = color;
+            g.strokeStyle = '#ffffff';
+            g.lineWidth = 4;
+            g.beginPath();
+            g.arc(pxX, pxY, 13, 0, Math.PI * 2);
+            g.fill();
+            g.stroke();
+            g.font = '800 22px ' + F;
+            g.fillStyle = '#ffffff';
+            g.fillText(lbl, pxX + 20, pxY + 8);
+          };
+          drawPin(route[0], '#34d399', 'Bắt đầu');
+          drawPin(route[route.length - 1], '#fb7185', 'Kết thúc');
+        }
+      }
+    }
+  } catch (e) {}
+
+  if (!drewRealMap && route.length >= 2) {
+    // Sleek dark tactical grid fallback
+    g.strokeStyle = 'rgba(56,189,248,0.08)';
+    g.lineWidth = 2;
+    for (let gx = mx + 60; gx < mx + mw; gx += 60) {
+      g.beginPath();
+      g.moveTo(gx, my);
+      g.lineTo(gx, my + mh);
+      g.stroke();
+    }
+    for (let gy = my + 60; gy < my + mh; gy += 60) {
+      g.beginPath();
+      g.moveTo(mx, gy);
+      g.lineTo(mx + mw, gy);
+      g.stroke();
+    }
     const lats = route.map((p) => p[0]),
       lngs = route.map((p) => p[1]);
     const minLa = Math.min(...lats),
       maxLa = Math.max(...lats),
       minLn = Math.min(...lngs),
       maxLn = Math.max(...lngs);
-    const span = Math.max(maxLa - minLa, maxLn - minLn, 0.0005);
+    const span = Math.max(maxLa - minLa, maxLn - minLn, 0.00025);
     const cx = W / 2,
-      cy = 318,
-      scale = 430 / span;
+      cy = my + mh / 2,
+      scale = 400 / span;
     const midLa = (minLa + maxLa) / 2,
       midLn = (minLn + maxLn) / 2;
     const pts = route.map(([la, ln]) => [cx + (ln - midLn) * scale, cy - (la - midLa) * scale]);
-    g.strokeStyle = 'rgba(56,189,248,0.3)';
+    g.strokeStyle = 'rgba(56,189,248,0.32)';
     g.lineWidth = 22;
     g.lineCap = 'round';
     g.lineJoin = 'round';
@@ -996,12 +1104,30 @@ function exportWalkCardPng(walk, owner, route) {
     g.beginPath();
     pts.forEach((p, i) => (i ? g.lineTo(p[0], p[1]) : g.moveTo(p[0], p[1])));
     g.stroke();
+    g.fillStyle = '#34d399';
+    g.strokeStyle = '#ffffff';
+    g.lineWidth = 4;
+    g.beginPath();
+    g.arc(pts[0][0], pts[0][1], 14, 0, Math.PI * 2);
+    g.fill();
+    g.stroke();
+    g.fillStyle = '#fb7185';
+    g.beginPath();
+    g.arc(pts[pts.length - 1][0], pts[pts.length - 1][1], 14, 0, Math.PI * 2);
+    g.fill();
+    g.stroke();
   }
+  g.restore();
+
+  g.strokeStyle = 'rgba(56,189,248,0.4)';
+  g.lineWidth = 3;
+  drawRoundRect(mx, my, mw, mh, mr);
+  g.stroke();
 
   g.fillStyle = '#ffffff';
-  g.font = '900 48px ' + F;
-  g.fillText(`${formatKm(walk.distance, 2)}km ${walk.activity || 'Walk'}`, 60, 680);
-  g.fillStyle = '#8b9bb4';
+  g.font = '900 50px ' + F;
+  g.fillText(`${formatKm(walk.distance, 2)}km ${walk.activity || 'Walk'}`, 60, 678);
+  g.fillStyle = '#94a3b8';
   g.font = '600 28px ' + F;
   g.fillText(`${owner?.name || 'ShareFit'} · ${formatWalkDateVN(walk.started || walk.created)}`, 60, 728);
 
@@ -1018,27 +1144,66 @@ function exportWalkCardPng(walk, owner, route) {
     const col = idx % 2,
       row = Math.floor(idx / 2);
     const x = 60 + col * 500,
-      y = 850 + row * 150;
+      y = 852 + row * 148;
     g.fillStyle = '#ffffff';
-    g.font = '900 68px ' + F;
+    g.font = '900 66px ' + F;
     g.fillText(val, x, y);
     g.fillStyle = '#8b9bb4';
     g.font = '600 26px ' + F;
-    g.fillText(lbl, x, y + 40);
+    g.fillText(lbl, x, y + 38);
   });
 
   g.fillStyle = '#38bdf8';
   g.font = '800 26px ' + F;
-  g.fillText('ShareFit · GPS Workout', 60, H - 40);
+  g.fillText('SHAREFIT · GPS WORKOUT', 60, H - 46);
 
+  const filename = `sharefit-walk-${walk.date || 'summary'}.png`;
   cv.toBlob((blob) => {
     if (!blob) return;
-    const a = document.createElement('a');
-    a.href = URL.createObjectURL(blob);
-    a.download = `sharefit-walk-${walk.date || 'summary'}.png`;
-    document.body.appendChild(a);
-    a.click();
-    a.remove();
-    setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+    const url = URL.createObjectURL(blob);
+    const o = document.createElement('div');
+    o.className = 'ov';
+    o.style.zIndex = '135';
+    o.innerHTML = `<div class="cb" style="max-width:390px">
+      <div class="sf-row" style="justify-content:space-between;margin-bottom:10px">
+        <b style="font-size:16.5px">📸 Ảnh khoe thành tích</b>
+        <button id="wc-x" style="width:34px;height:34px;padding:0;border-radius:10px">✕</button>
+      </div>
+      <img src="${url}" style="width:100%;border-radius:18px;border:1px solid var(--line-strong);display:block;margin-bottom:12px">
+      <div class="sf-grid-2" style="gap:8px">
+        <button class="btn-soft" id="wc-dl">💾 Lưu ảnh PNG</button>
+        <button class="btn-primary" id="wc-sh">📤 Chia sẻ ngay</button>
+      </div>
+    </div>`;
+    const close = () => {
+      o.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 2000);
+    };
+    ctx?.pushOverlay?.('wcard', close);
+    document.body.appendChild(o);
+    o.querySelector('#wc-x').onclick = () => (ctx?.backOverlay ? ctx.backOverlay('wcard') : close());
+    o.onclick = (e) => {
+      if (e.target === o) ctx?.backOverlay ? ctx.backOverlay('wcard') : close();
+    };
+    const triggerDownload = () => {
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = filename;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      ctx?.toast?.('Đã lưu ảnh thành tích PNG về máy! 📸');
+    };
+    o.querySelector('#wc-dl').onclick = triggerDownload;
+    o.querySelector('#wc-sh').onclick = async () => {
+      try {
+        const file = new File([blob], filename, { type: 'image/png' });
+        if (navigator.canShare && navigator.canShare({ files: [file] })) {
+          await navigator.share({ title: `ShareFit · ${formatKm(walk.distance, 2)}km ${walk.activity || 'Walk'}`, files: [file] });
+          return;
+        }
+      } catch (e) {}
+      triggerDownload();
+    };
   }, 'image/png');
 }

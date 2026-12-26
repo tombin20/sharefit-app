@@ -249,7 +249,8 @@ class WalkEngine {
     }
   }
 
-  async startPreviewGps() {
+  async startPreviewGps(heightCm) {
+    if (heightCm > 100 && heightCm < 240) this.heightCm = heightCm;
     if (Capacitor.isNativePlatform()) {
       try {
         const perm = await WalkTrackerNative.requestPermissions();
@@ -269,16 +270,17 @@ class WalkEngine {
               this.emit();
             });
           }
-          const loc = await WalkTrackerNative.getCurrentPosition();
-          if (loc && loc.lat && (loc.accuracy ?? 20) <= 30) {
-            this.currentPos = { ...loc, ts: loc.ts || Date.now() };
-            this.accuracy = loc.accuracy ?? 15;
-            this.emit();
+          if (!this.currentPos) {
+            const loc = await WalkTrackerNative.getCurrentPosition();
+            if (loc && loc.lat && (loc.accuracy ?? 20) <= 30) {
+              this.currentPos = { ...loc, ts: loc.ts || Date.now() };
+              this.accuracy = loc.accuracy ?? 15;
+              this.emit();
+            }
           }
-          await WalkTrackerNative.startPreview();
+          await WalkTrackerNative.startPreview({ heightCm: this.heightCm });
         } else {
-          // Already actively tracking: ensure hardware compass is running for live arrow rotation!
-          await WalkTrackerNative.startPreview();
+          await WalkTrackerNative.startPreview({ heightCm: this.heightCm });
         }
       } catch (e) {}
     } else if (this.status === 'idle' && navigator.geolocation) {
@@ -451,13 +453,38 @@ class WalkEngine {
     }
   }
 
+  resetMetricsToZero() {
+    this.startedAt = null;
+    this.elapsedSec = 0;
+    this.distanceKm = 0;
+    this.hwStepsBase = null;
+    this.hwStepsDelta = 0;
+    this.estSteps = 0;
+    this.calories = 0;
+    this.elevGain = 0;
+    this.speedKmh = 0;
+    this.route = [];
+    this.splits = [];
+    this.lastSplitKm = 0;
+    this.lastSplitElapsed = 0;
+    this.elevProfile = [];
+    this.lastSampleKm = 0;
+    this.stillSeconds = 0;
+    this.altWindow = [];
+    this.lastRefAlt = null;
+    this.lastPoint = null;
+  }
+
   async finish() {
     const snap = this.getSnapshot();
     const compactRoute = simplifyRoute(this.route);
     await this.cleanupTracking();
     this.status = 'idle';
+    this.resetMetricsToZero();
     localStorage.removeItem(CHECKPOINT_KEY);
     this.emit();
+    // Immediately keep live GPS + compass warm for the next walk!
+    this.startPreviewGps();
     return {
       activity: snap.activity,
       started: snap.startedAt || Date.now(),
@@ -476,13 +503,10 @@ class WalkEngine {
   async discard() {
     await this.cleanupTracking();
     this.status = 'idle';
-    this.distanceKm = 0;
-    this.elapsedSec = 0;
-    this.route = [];
-    this.splits = [];
-    this.elevProfile = [];
+    this.resetMetricsToZero();
     localStorage.removeItem(CHECKPOINT_KEY);
     this.emit();
+    this.startPreviewGps();
   }
 
   startTimer() {
