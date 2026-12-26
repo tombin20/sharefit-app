@@ -15,6 +15,85 @@ const COACH_MODES = [
 ];
 let activeCoachId = localStorage.getItem('sf_walk_coach') || 'free';
 let lastCoachCueKey = '';
+let activeGhost = null; // { type: 'pace'|'walk', id, name, paceSec?, distanceKm?, durationSec?, route? }
+let liveGhostMarker = null;
+let lastGhostVoiceKm = 0;
+
+const GHOST_PACE_PRESETS = [
+  { type: 'pace', id: 'p-600', name: 'Đi bộ nhanh (10:00/km)', paceSec: 600 },
+  { type: 'pace', id: 'p-510', name: 'Đi bộ thể thao (8:30/km)', paceSec: 510 },
+  { type: 'pace', id: 'p-420', name: 'Chạy nhẹ (7:00/km)', paceSec: 420 },
+  { type: 'pace', id: 'p-360', name: 'Chạy nhanh (6:00/km)', paceSec: 360 },
+];
+
+export function setGhostFromWalk(walk, ownerName) {
+  const route = parseRoute(walk.route);
+  activeGhost = {
+    type: 'walk',
+    id: 'w-' + walk.id,
+    name: `${ownerName || 'Kỷ lục'} · ${formatKm(walk.distance, 2)} km`,
+    distanceKm: Math.max(0.05, Number(walk.distance || 0.5)),
+    durationSec: Math.max(30, Number(walk.duration || 300)),
+    route,
+  };
+  lastGhostVoiceKm = 0;
+}
+
+function computeGhostLive(snap) {
+  if (!activeGhost || snap.status === 'idle') return null;
+  const elapsed = Math.max(0, snap.elapsedSec || 0);
+  let ghostKm = 0;
+  let ghostLngLat = null;
+  if (activeGhost.type === 'pace') {
+    ghostKm = elapsed / activeGhost.paceSec;
+  } else {
+    const prog = Math.min(1, elapsed / Math.max(1, activeGhost.durationSec));
+    ghostKm = activeGhost.distanceKm * prog;
+    const rt = activeGhost.route || [];
+    if (rt.length >= 2) {
+      const fIdx = prog * (rt.length - 1);
+      const i0 = Math.floor(fIdx);
+      const i1 = Math.min(rt.length - 1, i0 + 1);
+      const frac = fIdx - i0;
+      ghostLngLat = [
+        rt[i0][1] + (rt[i1][1] - rt[i0][1]) * frac,
+        rt[i0][0] + (rt[i1][0] - rt[i0][0]) * frac,
+      ];
+    }
+  }
+  const deltaM = Math.round((snap.distanceKm - ghostKm) * 1000);
+  const ahead = deltaM >= 0;
+  const absM = Math.abs(deltaM);
+  const label = ahead ? `👻 Dẫn trước +${absM}m 🔥` : `👻 Chậm hơn -${absM}m ⚡`;
+  return { ahead, deltaM, label, ghostLngLat, ghostKm };
+}
+
+function createGhostMarkerEl() {
+  const el = document.createElement('div');
+  el.style.cssText = 'width:30px;height:30px;border-radius:50%;background:rgba(167,139,250,0.92);border:2.5px solid #ffffff;box-shadow:0 0 18px rgba(167,139,250,0.95);display:flex;align-items:center;justify-content:center;font-size:15px;pointer-events:none;';
+  el.textContent = '👻';
+  return el;
+}
+
+function ensureGhostRouteLayer(map, routeLatLng) {
+  const coords = (routeLatLng || []).map(toLngLat);
+  const data = {
+    type: 'Feature',
+    geometry: { type: 'LineString', coordinates: coords.length >= 2 ? coords : [] },
+  };
+  if (map.getSource('walk-ghost-route')) {
+    map.getSource('walk-ghost-route').setData(data);
+    return;
+  }
+  map.addSource('walk-ghost-route', { type: 'geojson', data });
+  map.addLayer({
+    id: 'walk-ghost-line',
+    type: 'line',
+    source: 'walk-ghost-route',
+    layout: { 'line-join': 'round', 'line-cap': 'round' },
+    paint: { 'line-color': '#a78bfa', 'line-width': 3.6, 'line-opacity': 0.55, 'line-dasharray': [2.2, 1.8] },
+  });
+}
 
 function getCoachStatusText(snap) {
   const m = COACH_MODES.find((x) => x.id === activeCoachId) || COACH_MODES[0];
@@ -236,9 +315,10 @@ export function renderWalkScreenHtml(snap) {
                   : act.vi + ' · Đang ghi GPS liên tục'
           }</small>
         </button>
-        <div style="display:flex;gap:8px;align-items:center">
-          <button id="walk-cfg-btn" class="btn-soft" style="width:38px;height:38px;padding:0;border-radius:12px" title="Cài đặt GPS">⚙️</button>
-          <button id="walk-hist-btn" class="btn-soft" style="padding:8px 13px;font-size:12.5px;border-radius:12px">Lịch sử</button>
+        <div style="display:flex;gap:6px;align-items:center">
+          <button id="walk-heatmap-btn" class="btn-soft" style="width:36px;height:36px;padding:0;border-radius:11px" title="Bản đồ nhiệt & Lãnh thổ">🗺️</button>
+          <button id="walk-cfg-btn" class="btn-soft" style="width:36px;height:36px;padding:0;border-radius:11px" title="Cài đặt GPS">⚙️</button>
+          <button id="walk-hist-btn" class="btn-soft" style="padding:8px 11px;font-size:12px;border-radius:11px">Lịch sử</button>
         </div>
       </div>
 
@@ -262,9 +342,20 @@ export function renderWalkScreenHtml(snap) {
         <div class="sheet-handle" id="walk-sheet-toggle" title="Mở rộng chỉ số"></div>
         ${(() => {
           const cs = getCoachStatusText(snap);
-          return `<div class="coach-banner" id="walk-coach-pick">
-            <div><b id="wk-coach-t">${cs.title}</b><div class="t-muted" id="wk-coach-s" style="font-size:11px">${cs.sub}</div></div>
-            <span style="color:var(--blue);font-weight:800;font-size:11.5px;white-space:nowrap">${isIdle ? 'Đổi ▾' : 'LIVE'}</span>
+          const gl = computeGhostLive(snap);
+          return `<div class="walk-mode-row">
+            <div class="coach-banner" id="walk-coach-pick" style="flex:1;margin:0">
+              <div style="min-width:0"><b id="wk-coach-t">${cs.title}</b><div class="t-muted" id="wk-coach-s" style="font-size:10.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${cs.sub}</div></div>
+              <span style="color:var(--blue);font-weight:800;font-size:11px;white-space:nowrap">${isIdle ? 'Đổi ▾' : 'LIVE'}</span>
+            </div>
+            <button class="ghost-pill-btn ${activeGhost ? 'on' : ''}" id="walk-ghost-pick" ${!isIdle ? 'disabled' : ''} title="Đua với Bóng Ma Kỷ Lục">
+              <span>👻</span>
+              <small>${activeGhost ? 'Bóng ma: BẬT' : 'Đấu Bóng ma'}</small>
+            </button>
+          </div>
+          <div class="ghost-live-bar ${gl ? (gl.ahead ? 'ahead' : 'behind') : ''}" id="wk-ghost-live" style="${activeGhost && !isIdle ? '' : 'display:none'}">
+            <span id="wk-ghost-name">Đang đấu: ${activeGhost ? activeGhost.name : ''}</span>
+            <b id="wk-ghost-delta">${gl ? gl.label : '👻 Chuẩn bị xuất phát'}</b>
           </div>`;
         })()}
         <div class="walk-primary-stats">
@@ -356,6 +447,9 @@ export async function mountLiveWalkMap(ctx) {
   liveMap.on('load', () => {
     if (!liveMap) return;
     const curSnap = walkEngine.getSnapshot();
+    if (activeGhost?.route?.length >= 2) {
+      ensureGhostRouteLayer(liveMap, activeGhost.route);
+    }
     ensureRouteLayers(liveMap, curSnap.route);
     if (curSnap.status !== 'idle' && curSnap.route?.length >= 1) {
       liveStartMarker = new maplibregl.Marker({ element: createPinEl('#34d399', 'Bắt đầu') })
@@ -405,6 +499,11 @@ export async function mountLiveWalkMap(ctx) {
   };
   liveAnimRaf = requestAnimationFrame(animTick);
 
+  document.getElementById('walk-heatmap-btn')?.addEventListener('click', async () => {
+    hapticLight();
+    const { openHeatmapExplorer } = await import('./heatmapExplorer.js');
+    openHeatmapExplorer(store.data, ctx);
+  });
   document.getElementById('walk-cfg-btn')?.addEventListener('click', () => openWalkSettingsModal(ctx));
   document.getElementById('walk-recenter')?.addEventListener('click', () => {
     hapticLight();
@@ -463,6 +562,82 @@ export async function mountLiveWalkMap(ctx) {
     document.body.appendChild(o);
   });
 
+  document.getElementById('walk-ghost-pick')?.addEventListener('click', () => {
+    if (walkEngine.status !== 'idle') return;
+    hapticLight();
+    const routeWalks = (store.data.walks || [])
+      .filter((w) => parseRoute(w.route).length >= 2 && Number(w.distance || 0) >= 0.02)
+      .sort((a, b) => Number(b.distance || 0) - Number(a.distance || 0))
+      .slice(0, 6);
+
+    const o = document.createElement('div');
+    o.className = 'ov';
+    o.innerHTML = `<div class="cb" style="max-height:84vh;overflow:auto">
+      <div class="sf-row" style="justify-content:space-between;margin-bottom:10px">
+        <b style="font-size:17px">👻 Đấu Bóng Ma (Ghost Pacer)</b>
+        <button id="gh-x" style="width:34px;height:34px;padding:0;border-radius:10px">✕</button>
+      </div>
+      <p class="t-muted t-xs" style="margin:0 0 10px">Đua trực tiếp với kỷ lục của chính bạn, bạn bè trong nhóm hoặc tốc độ mục tiêu — hiện chênh lệch (+/- mét) ngay trên bản đồ!</p>
+      <button class="btn-full ${!activeGhost ? 'btn-primary' : ''}" style="margin-bottom:8px;text-align:left" data-gh-off="1"><b>🚫 Tắt Bóng Ma</b> · Đi bộ tự do</button>
+      <div class="t-muted t-xs" style="font-weight:800;margin:10px 0 6px;letter-spacing:.05em">TỐC ĐỘ MỤC TIÊU</div>
+      ${GHOST_PACE_PRESETS.map(
+        (p) => `<button class="btn-full ${activeGhost?.id === p.id ? 'btn-primary' : ''}" style="margin-bottom:6px;text-align:left" data-gh-pace="${p.id}"><b>⚡ ${p.name}</b></button>`
+      ).join('')}
+      ${
+        routeWalks.length
+          ? `<div class="t-muted t-xs" style="font-weight:800;margin:10px 0 6px;letter-spacing:.05em">KỶ LỤC LỊCH SỬ &amp; BẠN BÈ (CÓ BẢN ĐỒ)</div>
+             ${routeWalks
+               .map((w) => {
+                 const u = ctx.getUser(w.user_id);
+                 const gid = 'w-' + w.id;
+                 return `<button class="btn-full ${activeGhost?.id === gid ? 'btn-primary' : ''}" style="margin-bottom:6px;text-align:left" data-gh-walk="${w.id}">
+                   <b>👻 ${ctx.esc(u.name)} · ${formatKm(w.distance, 2)} km</b>
+                   <span style="display:block;font-size:11px;opacity:.8">${formatDuration(w.duration)} · ${w.date.split('-').reverse().join('/')}</span>
+                 </button>`;
+               })
+               .join('')}`
+          : ''
+      }
+    </div>`;
+    ctx.pushOverlay('gh', () => o.remove());
+    document.body.appendChild(o);
+    o.querySelector('#gh-x').onclick = () => ctx.backOverlay('gh');
+    o.onclick = (e) => {
+      if (e.target === o) return ctx.backOverlay('gh');
+      if (e.target.closest('[data-gh-off]')) {
+        activeGhost = null;
+        if (liveGhostMarker) {
+          liveGhostMarker.remove();
+          liveGhostMarker = null;
+        }
+        if (liveMap?.isStyleLoaded() && liveMap.getSource('walk-ghost-route')) {
+          ensureGhostRouteLayer(liveMap, []);
+        }
+        ctx.backOverlay('gh');
+        ctx.render(true);
+        return;
+      }
+      const pb = e.target.closest('[data-gh-pace]');
+      if (pb) {
+        activeGhost = GHOST_PACE_PRESETS.find((x) => x.id === pb.dataset.ghPace) || null;
+        lastGhostVoiceKm = 0;
+        ctx.backOverlay('gh');
+        ctx.toast('👻 Đã kích hoạt ' + activeGhost.name);
+        ctx.render(true);
+        return;
+      }
+      const wb = e.target.closest('[data-gh-walk]');
+      if (wb) {
+        const w = routeWalks.find((x) => String(x.id) === String(wb.dataset.ghWalk));
+        if (w) {
+          setGhostFromWalk(w, ctx.getUser(w.user_id).name);
+          ctx.backOverlay('gh');
+          ctx.toast('👻 Sẵn sàng đấu với ' + activeGhost.name + '!');
+          ctx.render(true);
+        }
+      }
+    };
+  });
   document.getElementById('walk-hist-btn')?.addEventListener('click', () => ctx.openWalkHistory());
   document.getElementById('walk-coach-pick')?.addEventListener('click', () => {
     if (walkEngine.status !== 'idle') return;
@@ -543,6 +718,39 @@ export async function mountLiveWalkMap(ctx) {
       lastCoachCueKey = cs.cueKey;
       hapticSuccess();
       if (getWalkPrefs().voiceCue && cs.cueText) speakVN(cs.cueText);
+    }
+
+    // Live Ghost Pacer telemetry + moving ghost marker on map
+    const gl = computeGhostLive(s);
+    const glBar = document.getElementById('wk-ghost-live');
+    if (glBar) {
+      if (gl) {
+        glBar.style.display = '';
+        glBar.className = 'ghost-live-bar ' + (gl.ahead ? 'ahead' : 'behind');
+        const gName = document.getElementById('wk-ghost-name');
+        const gDel = document.getElementById('wk-ghost-delta');
+        if (gName) gName.textContent = 'Đấu: ' + activeGhost.name;
+        if (gDel) gDel.textContent = gl.label;
+        const halfMark = Math.floor(s.distanceKm * 2);
+        if (halfMark > lastGhostVoiceKm && halfMark >= 1 && s.status === 'running') {
+          lastGhostVoiceKm = halfMark;
+          if (getWalkPrefs().voiceCue) {
+            speakVN(gl.ahead ? `Bạn đang dẫn trước bóng ma ${Math.abs(gl.deltaM)} mét!` : `Bạn đang chậm hơn bóng ma ${Math.abs(gl.deltaM)} mét, cố lên!`);
+          }
+        }
+      } else {
+        glBar.style.display = 'none';
+      }
+    }
+    if (liveMap && gl?.ghostLngLat) {
+      if (!liveGhostMarker) {
+        liveGhostMarker = new maplibregl.Marker({ element: createGhostMarkerEl() }).setLngLat(gl.ghostLngLat).addTo(liveMap);
+      } else {
+        liveGhostMarker.setLngLat(gl.ghostLngLat);
+      }
+    } else if (!gl && liveGhostMarker) {
+      liveGhostMarker.remove();
+      liveGhostMarker = null;
     }
 
     const badge = document.getElementById('walk-gps-badge');
@@ -642,6 +850,10 @@ export function unmountLiveWalkMap() {
     liveMarker = null;
     liveMarkerEl = null;
     liveStartMarker = null;
+    if (liveGhostMarker) {
+      liveGhostMarker.remove();
+      liveGhostMarker = null;
+    }
     dispLngLat = null;
     targetLngLat = null;
   }
@@ -842,7 +1054,14 @@ export async function openWalkSummary(walk, ctx) {
 
     <div style="position:relative">
       <div class="ws-map" id="ws-map"></div>
-      ${route.length >= 2 ? `<button class="walk-play-btn" id="ws-play">▶ Phát lại lộ trình</button>` : ''}
+      ${
+        route.length >= 2
+          ? `<div class="ws-map-actions">
+               <button class="walk-play-btn fly3d" id="ws-fly3d">🎬 3D Flyover</button>
+               <button class="walk-play-btn" id="ws-play">▶ Phát 2D</button>
+             </div>`
+          : ''
+      }
     </div>
 
     <div class="ws-body">
@@ -862,6 +1081,14 @@ export async function openWalkSummary(walk, ctx) {
       <button class="btn-primary btn-full" id="ws-share-big" style="margin-top:14px;display:flex;align-items:center;justify-content:center;gap:8px;font-size:14.5px">
         📸 Tạo ảnh khoe &amp; Chia sẻ thành tích
       </button>
+      ${
+        route.length >= 2
+          ? `<div class="sf-grid-2" style="margin-top:8px;gap:8px">
+               <button class="btn-soft" id="ws-fly3d-btn" style="font-size:12.5px;padding:10px 8px">🎬 3D Flyover Video</button>
+               <button class="btn-soft" id="ws-ghost-btn" style="font-size:12.5px;padding:10px 8px">👻 Đua Bóng ma buổi này</button>
+             </div>`
+          : ''
+      }
 
       ${renderSplitsHtml(splits)}
       ${renderElevProfileHtml(elevProfile)}
@@ -888,6 +1115,20 @@ export async function openWalkSummary(walk, ctx) {
   ov.querySelector('#ws-share-big')?.addEventListener('click', () => {
     hapticLight();
     exportWalkCardPng(walk, owner, route, ctx);
+  });
+  const launchFly3D = async () => {
+    hapticMedium();
+    const { open3DFlyover } = await import('./flyover3d.js');
+    open3DFlyover(walk, route, owner, ctx);
+  };
+  ov.querySelector('#ws-fly3d')?.addEventListener('click', launchFly3D);
+  ov.querySelector('#ws-fly3d-btn')?.addEventListener('click', launchFly3D);
+  ov.querySelector('#ws-ghost-btn')?.addEventListener('click', () => {
+    hapticMedium();
+    setGhostFromWalk(walk, owner?.name || 'Kỷ lục');
+    ctx.backOverlay('ws');
+    if (ctx.openWalkTab) ctx.openWalkTab();
+    ctx.toast('👻 Đã chọn Bóng ma! Bấm START WORKOUT để bắt đầu đua!');
   });
 
   ctx.pushOverlay('ws', closeWalkSummary);

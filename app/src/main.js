@@ -62,6 +62,8 @@ import { openRecoveryModal } from './features/recoveryTools.js';
 import { openBeforeAfterModal } from './features/beforeAfter.js';
 import { renderChallengesHtml, openCreateChallengeModal } from './features/challenges.js';
 import { buildNotifications, openNotificationsModal } from './features/notifications.js';
+import { renderAiCoachHomeCard, openAiCoachModal } from './features/aiCoach.js';
+import { renderPowerRankTabHtml, openDuelModal } from './features/powerDuel.js';
 
 const $ = (s) => document.querySelector(s);
 const esc = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
@@ -89,7 +91,7 @@ const S = {
   cA: null,
   cB: null,
   sh: null,
-  rk: 'streak',
+  rk: 'power',
   rkWalkMode: 'dist',
   cm: {},
   vr: 0,
@@ -196,6 +198,11 @@ const ctx = {
     unmountLiveWalkMap();
     S.tab = 'me';
     S.sub = 'walkhist';
+    render();
+  },
+  openWalkTab: () => {
+    S.tab = 'walk';
+    S.sub = null;
     render();
   },
 };
@@ -488,6 +495,8 @@ function renderCalTab() {
       <button class="quick-btn" id="q-badges"><span>🏆</span>${unlockedCount}/${myBadges.length}</button>
     </div>
 
+    ${renderAiCoachHomeCard(d, d.me)}
+
     ${renderWaterCardHtml(wp.waterMl, wp.goals.daily_water || 2000, esc)}
     ${renderReadinessCardHtml(d.checkins, d.today)}
 
@@ -652,10 +661,11 @@ function renderBodyTab() {
 
     ${renderMuscleMapCardHtml(d, d.me)}
 
-    <div class="sf-grid-2" style="margin:12px 0;gap:8px">
+    <div class="sf-grid-2" style="margin:12px 0 8px;gap:8px">
       <button class="btn-soft" id="btn-body-calc" style="padding:11px 8px;font-size:12.5px">🧮 1RM &amp; Đĩa tạ</button>
       <button class="btn-soft" id="btn-body-recov" style="padding:11px 8px;font-size:12.5px">🧘 Giãn cơ &amp; Thở</button>
     </div>
+    <button class="btn-soft btn-full" id="btn-body-ai" style="margin-bottom:12px;padding:11px 12px;font-size:12.5px;border-color:rgba(56,189,248,0.42)">🧠 Phân tích Thể lực AI (CTL/ATL) &amp; Dự báo cân nặng</button>
 
     ${renderGymPrCardHtml(d.posts, d.me, esc)}
 
@@ -834,7 +844,9 @@ function renderRankTab() {
   const d = store.data;
   let bodyHtml = '';
 
-  if (S.rk === 'rec') {
+  if (S.rk === 'power') {
+    bodyHtml = renderPowerRankTabHtml(d, ctx, userStats);
+  } else if (S.rk === 'rec') {
     const R = buildRecords();
     const isNew = (dt) => {
       if (!dt) return false;
@@ -895,11 +907,11 @@ function renderRankTab() {
       e.r = rk0;
     });
     bodyHtml = L.map(
-      (e) => `<div class="rk-card${e.r === 1 ? ' top' : ''}">
+      (e) => `<div class="rk-card clickable${e.r === 1 ? ' top' : ''}" data-duel-uid="${esc(e.u.id)}">
         <div class="rk-num">${['🥇', '🥈', '🥉'][e.r - 1] || e.r}</div>
         ${avatarHtml(e.u, 40)}
         <div class="rk-mid"><b>${esc(e.u.name)}</b><span class="rk-sub">Hiện tại 🔥 ${e.cur} · Dài nhất ${e.best} · ${e.days} ngày</span></div>
-        <div class="rk-val">${S.rk === 'streak' ? e.best : e.days}</div>
+        <div class="rk-val">${S.rk === 'streak' ? e.best : e.days}<small>${e.u.id === d.me ? '' : '⚔️ So kèo'}</small></div>
       </div>`
     ).join('');
   }
@@ -907,7 +919,8 @@ function renderRankTab() {
   return `
     ${topBarHtml()}
     <h2>Xếp hạng &amp; Kỷ lục</h2>
-    <div class="tabs tabs-5">
+    <div class="tabs tabs-scroll">
+      <button class="${S.rk === 'power' ? 'on' : ''}" data-rk="power">⚡ Power</button>
       <button class="${S.rk === 'streak' ? 'on' : ''}" data-rk="streak">Chuỗi</button>
       <button class="${S.rk === 'days' ? 'on' : ''}" data-rk="days">Ngày tập</button>
       <button class="${S.rk === 'walk' ? 'on' : ''}" data-rk="walk">Đi bộ</button>
@@ -1125,8 +1138,14 @@ function renderProfileTab() {
 
     <div class="sf-link-row" id="go-walkhist">
       <div class="sf-ico teal">🗺️</div>
-      <div class="sf-row-mid"><b>Lịch sử đi bộ GPS</b><span>Bản đồ lộ trình &amp; thống kê chi tiết</span></div>
+      <div class="sf-row-mid"><b>Lịch sử đi bộ GPS</b><span>Bản đồ lộ trình, 3D Flyover &amp; thống kê</span></div>
       <div class="sf-row-end">${myWalks.length} buổi ›</div>
+    </div>
+
+    <div class="sf-link-row" id="go-heatmap">
+      <div class="sf-ico sky">🔥</div>
+      <div class="sf-row-mid"><b>Bản đồ nhiệt &amp; Lãnh thổ</b><span>Xem toàn bộ cung đường &amp; ô 250m đã chinh phục</span></div>
+      <div class="sf-row-end">Mở ›</div>
     </div>
 
     <div class="sf-link-row" id="go-album">
@@ -1520,6 +1539,17 @@ function bindCalEvents() {
     S.sub = 'badges';
     render();
   });
+  $('#open-ai-coach')?.addEventListener('click', () => {
+    hapticLight();
+    openAiCoachModal(store.data, store.data.me, userStats(store.data.me), ctx, (cta) => {
+      if (cta === 'walk') {
+        S.tab = 'walk';
+        render();
+      } else if (cta === 'recovery') {
+        openRecoveryModal(ctx);
+      }
+    });
+  });
   $('#btn-open-checkin')?.addEventListener('click', () => {
     hapticLight();
     const todayCk = (store.data.checkins || []).find((c) => c.date === store.data.today) || null;
@@ -1762,6 +1792,17 @@ function bindBodyEvents() {
     hapticLight();
     openRecoveryModal(ctx);
   });
+  $('#btn-body-ai')?.addEventListener('click', () => {
+    hapticLight();
+    openAiCoachModal(store.data, store.data.me, userStats(store.data.me), ctx, (cta) => {
+      if (cta === 'walk') {
+        S.tab = 'walk';
+        render();
+      } else if (cta === 'recovery') {
+        openRecoveryModal(ctx);
+      }
+    });
+  });
   document.querySelectorAll('[data-bhr]').forEach((b) =>
     b.addEventListener('click', () => {
       hapticLight();
@@ -1786,6 +1827,12 @@ function bindRankEvents() {
     b.addEventListener('click', () => {
       S.rk = b.dataset.rk;
       render(true);
+    })
+  );
+  document.querySelectorAll('[data-duel-uid]').forEach((el) =>
+    el.addEventListener('click', () => {
+      hapticLight();
+      openDuelModal(store.data, el.dataset.duelUid, ctx, userStats);
     })
   );
   $('#rkw-dist')?.addEventListener('click', () => {
@@ -1990,6 +2037,11 @@ function bindProfileEvents() {
   $('#go-walkhist')?.addEventListener('click', () => {
     S.sub = 'walkhist';
     render();
+  });
+  $('#go-heatmap')?.addEventListener('click', async () => {
+    hapticLight();
+    const { openHeatmapExplorer } = await import('./features/heatmapExplorer.js');
+    openHeatmapExplorer(store.data, ctx);
   });
   $('#go-album')?.addEventListener('click', () => {
     S.sub = 'album';

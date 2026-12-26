@@ -87,7 +87,7 @@ jobs:
           REPO: ${{ github.repository }}
           INPUT_NOTES: ${{ github.event.inputs.release_notes }}
         run: |
-          DEFAULT_NOTES="ShareFit v2.8.1: Sửa triệt để lỗi chưa hiện chấm vị trí lúc mới vào app (dò GPS + Fused getCurrentLocation ngay lập tức kể cả trong nhà và ngoài trời + lưu nhớ vị trí gần nhất), giao diện chấm xanh gọn gàng không mũi tên rườm rà, vẫn giữ nguyên lõi PDR từng bước chân vẽ đường chuẩn xác!"
+          DEFAULT_NOTES="ShareFit v2.9.0 FLAGSHIP PRO: (1) 🎬 3D Flyover Relive (nhà 3D, camera bám theo lộ trình, tô màu tốc độ + ghi video 3D .webm 30fps!), (2) 🗺️ Bản đồ nhiệt GPS & Chinh phục lãnh thổ (lưới ô 250m + thuật toán Max Square + chế độ Cả nhóm), (3) 👻 Đấu Bóng Ma Kỷ Lục trực tiếp trên bản đồ đi bộ (+/- mét realtime), (4) 🧠 AI Fitness Coach chuẩn khoa học thể thao (CTL/ATL/TSB + dự báo ngày chạm cân nặng mục tiêu + hỏi đáp AI), (5) ⚔️ Hạng Power RPG + Biểu đồ Radar Neon + So kèo 1v1 cùng bạn bè!"
           export NOTES="${INPUT_NOTES:-$DEFAULT_NOTES}"
           APK_SRC=$(find app/android/app/build/outputs/apk/release -name "*.apk" | head -n 1)
           APK_NAME="ShareFit-v${VER}.apk"
