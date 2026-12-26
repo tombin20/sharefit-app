@@ -48,11 +48,11 @@ export function renderWaterCardHtml(waterMl, goalMl) {
   </div>`;
 }
 
-export function renderTdeeCardHtml(latestBody, me, goals) {
+export function renderTdeeCardHtml(latestBody, me, goals, macroMode = 'maint') {
   if (!latestBody || !(latestBody.weight > 0) || !(latestBody.height > 0)) {
     return `<div class="sf-card">
-      <b>🔥 Tính Calo (BMR &amp; TDEE)</b>
-      <p class="t-muted t-xs" style="margin:6px 0 0">Nhập cân nặng &amp; chiều cao bên dưới để ShareFit tự tính lượng calo tiêu thụ mỗi ngày và gợi ý giảm cân / giữ cân / tăng cơ.</p>
+      <b>🔥 Tính Calo (BMR &amp; TDEE) &amp; Macro</b>
+      <p class="t-muted t-xs" style="margin:6px 0 0">Nhập cân nặng &amp; chiều cao bên dưới để ShareFit tự tính lượng calo &amp; Protein/Carb/Fat mỗi ngày.</p>
     </div>`;
   }
   const w = +latestBody.weight;
@@ -67,18 +67,45 @@ export function renderTdeeCardHtml(latestBody, me, goals) {
   const tw = goals?.target_weight ? +goals.target_weight : null;
   const diff = tw ? +(tw - w).toFixed(1) : null;
 
+  // Smart Macro Nutrition Plan based on selected mode (cut / maint / bulk)
+  const targetKcal = macroMode === 'cut' ? cut : macroMode === 'bulk' ? bulk : tdee;
+  const proteinG = Math.round(w * (macroMode === 'cut' ? 2.0 : macroMode === 'bulk' ? 1.8 : 1.6));
+  const fatG = Math.round((targetKcal * (macroMode === 'cut' ? 0.25 : 0.27)) / 9);
+  const carbG = Math.max(60, Math.round((targetKcal - proteinG * 4 - fatG * 9) / 4));
+  const totMacroKcal = proteinG * 4 + carbG * 4 + fatG * 9;
+  const pPct = Math.round(((proteinG * 4) / totMacroKcal) * 100);
+  const cPct = Math.round(((carbG * 4) / totMacroKcal) * 100);
+  const fPct = Math.max(5, 100 - pPct - cPct);
+
   return `<div class="sf-card">
     <div class="sf-row" style="justify-content:space-between;margin-bottom:10px">
       <div>
-        <b>🔥 Nhu cầu Calo mỗi ngày</b>
-        <div class="t-muted t-xs">BMR ${bmr} kcal · Tuổi ${age} · Hệ số vận động ${act}</div>
+        <b>🔥 Calo (TDEE) &amp; Macro mỗi ngày</b>
+        <div class="t-muted t-xs">BMR ${bmr} kcal · Tuổi ${age} · Vận động ${act}</div>
       </div>
       <button class="btn-soft" id="btn-edit-goals" style="padding:6px 11px;font-size:12px">Mục tiêu</button>
     </div>
     <div class="sf-grid-3" style="text-align:center;gap:8px">
-      <div class="tdee-pill"><small>Giảm cân</small><b style="color:var(--green)">${cut}</b><span>kcal</span></div>
-      <div class="tdee-pill on"><small>Giữ cân</small><b style="color:var(--blue)">${tdee}</b><span>kcal</span></div>
-      <div class="tdee-pill"><small>Tăng cơ</small><b style="color:var(--amber)">${bulk}</b><span>kcal</span></div>
+      <div class="tdee-pill ${macroMode === 'cut' ? 'on' : ''}" data-macro-mode="cut" style="cursor:pointer"><small>Giảm cân</small><b style="color:var(--green)">${cut}</b><span>kcal</span></div>
+      <div class="tdee-pill ${macroMode === 'maint' ? 'on' : ''}" data-macro-mode="maint" style="cursor:pointer"><small>Giữ cân</small><b style="color:var(--blue)">${tdee}</b><span>kcal</span></div>
+      <div class="tdee-pill ${macroMode === 'bulk' ? 'on' : ''}" data-macro-mode="bulk" style="cursor:pointer"><small>Tăng cơ</small><b style="color:var(--amber)">${bulk}</b><span>kcal</span></div>
+    </div>
+
+    <div style="margin-top:12px;padding-top:12px;border-top:1px solid var(--line)">
+      <div class="sf-row" style="justify-content:space-between;margin-bottom:6px">
+        <span class="t-xs" style="font-weight:800;color:var(--ink-2)">🥗 Gợi ý Macro (${targetKcal} kcal)</span>
+        <span class="t-xs t-muted">Chạm 3 ô trên để đổi</span>
+      </div>
+      <div class="macro-bar">
+        <i style="width:${pPct}%;background:#38bdf8"></i>
+        <i style="width:${cPct}%;background:#34d399"></i>
+        <i style="width:${fPct}%;background:#fbbf24"></i>
+      </div>
+      <div class="sf-grid-3" style="text-align:center;margin-top:8px;font-size:12px">
+        <div><b style="color:#38bdf8">${proteinG}g</b><div class="t-xs t-muted">Đạm (${pPct}%)</div></div>
+        <div><b style="color:#34d399">${carbG}g</b><div class="t-xs t-muted">Tinh bột (${cPct}%)</div></div>
+        <div><b style="color:#fbbf24">${fatG}g</b><div class="t-xs t-muted">Chất béo (${fPct}%)</div></div>
+      </div>
     </div>
     ${
       tw
@@ -87,6 +114,169 @@ export function renderTdeeCardHtml(latestBody, me, goals) {
           </div>`
         : ''
     }
+  </div>`;
+}
+
+export function computeReadiness(ck) {
+  if (!ck) return null;
+  const sleepScore = Math.min(40, Math.round((Math.min(8, +ck.sleep_h || 0) / 8) * 40));
+  const energyScore = Math.round(((+ck.energy || 3) / 5) * 40);
+  const soreScore = (+ck.soreness || 1) === 1 ? 20 : +ck.soreness === 2 ? 12 : 4;
+  const score = Math.max(15, Math.min(100, sleepScore + energyScore + soreScore));
+  let tip = 'Năng lượng ổn định — duy trì lịch tập đều đặn hôm nay nhé!';
+  let tone = '#38bdf8';
+  if (score >= 82) {
+    tip = 'Thể trạng đỉnh cao! Ngày tuyệt vời để phá kỷ lục PR tạ hoặc chạy 5km 🔥';
+    tone = '#34d399';
+  } else if (score < 55) {
+    tip = 'Cơ thể đang hơi mệt — ưu tiên đi bộ nhẹ 20p, giãn cơ và ngủ sớm phục hồi 💙';
+    tone = '#fbbf24';
+  }
+  return { score, tip, tone };
+}
+
+export function renderReadinessCardHtml(checkins, todayStr) {
+  const ck = (checkins || []).find((c) => c.date === todayStr) || null;
+  const rd = computeReadiness(ck);
+  if (!ck) {
+    return `<div class="sf-card" id="btn-open-checkin" style="cursor:pointer;border-color:rgba(56,189,248,0.28)">
+      <div class="sf-row">
+        <div class="sf-ico sky">⚡</div>
+        <div class="sf-flex">
+          <b>Check-in thể trạng hôm nay</b>
+          <div class="t-muted t-xs">Ghi nhanh giấc ngủ &amp; năng lượng để nhận điểm Sẵn sàng tập luyện</div>
+        </div>
+        <span class="walk-badge">Chấm điểm ›</span>
+      </div>
+    </div>`;
+  }
+  const soreTxt = ck.soreness === 1 ? 'Khỏe' : ck.soreness === 2 ? 'Hơi mỏi' : 'Căng cơ';
+  return `<div class="sf-card" id="btn-open-checkin" style="cursor:pointer;border-color:${rd.tone}44">
+    <div class="sf-row" style="margin-bottom:6px">
+      <div class="readiness-badge" style="border-color:${rd.tone};color:${rd.tone}">${rd.score}%</div>
+      <div class="sf-flex">
+        <b>Điểm sẵn sàng hôm nay</b>
+        <div class="t-muted t-xs">😴 ${ck.sleep_h}h ngủ · ⚡ ${ck.energy}/5 năng lượng · 💪 ${soreTxt}</div>
+      </div>
+      <span class="t-xs" style="color:var(--blue);font-weight:700">Sửa</span>
+    </div>
+    <div class="t-xs" style="color:var(--ink-2);line-height:1.45">${rd.tip}</div>
+  </div>`;
+}
+
+export function openCheckinModal(todayCk, onSave, ctx) {
+  let sleepH = todayCk?.sleep_h ?? 7.5;
+  let energy = todayCk?.energy ?? 4;
+  let soreness = todayCk?.soreness ?? 1;
+  const o = document.createElement('div');
+  o.className = 'ov';
+  const draw = () => {
+    const rd = computeReadiness({ sleep_h: sleepH, energy, soreness });
+    o.innerHTML = `<div class="cb">
+      <div class="sf-row" style="justify-content:space-between;margin-bottom:10px">
+        <b style="font-size:17px">⚡ Check-in thể trạng hôm nay</b>
+        <button id="ck-x" style="width:34px;height:34px;padding:0;border-radius:10px">✕</button>
+      </div>
+      <div style="text-align:center;margin:4px 0 14px">
+        <div style="font-size:36px;font-weight:900;color:${rd.tone}">${rd.score}%</div>
+        <div class="t-xs t-muted">${rd.tip}</div>
+      </div>
+      <label class="fld-lbl">😴 Giấc ngủ đêm qua: <b style="color:var(--blue)">${sleepH} giờ</b></label>
+      <input type="range" id="ck-sleep" min="3" max="11" step="0.5" value="${sleepH}">
+      <label class="fld-lbl">⚡ Mức năng lượng (1 – 5)</label>
+      <div class="ctb" style="margin:6px 0 12px">
+        ${[1, 2, 3, 4, 5].map((n) => `<button data-ck-en="${n}" class="${energy === n ? 'on' : ''}">${n} ⚡</button>`).join('')}
+      </div>
+      <label class="fld-lbl">💪 Độ đau mỏi cơ bắp</label>
+      <div class="tabs" style="margin:6px 0 16px">
+        <button data-ck-sr="1" class="${soreness === 1 ? 'on' : ''}">Khỏe khoắn</button>
+        <button data-ck-sr="2" class="${soreness === 2 ? 'on' : ''}">Hơi mỏi</button>
+        <button data-ck-sr="3" class="${soreness === 3 ? 'on' : ''}">Căng cơ</button>
+      </div>
+      <button class="btn-primary btn-full" id="ck-save">Lưu check-in hôm nay</button>
+    </div>`;
+    o.querySelector('#ck-x').onclick = () => ctx.backOverlay('ckm');
+    o.querySelector('#ck-sleep').oninput = (e) => {
+      sleepH = +e.target.value;
+      draw();
+    };
+    o.querySelectorAll('[data-ck-en]').forEach((b) =>
+      b.addEventListener('click', () => {
+        energy = +b.dataset.ckEn;
+        draw();
+      })
+    );
+    o.querySelectorAll('[data-ck-sr]').forEach((b) =>
+      b.addEventListener('click', () => {
+        soreness = +b.dataset.ckSr;
+        draw();
+      })
+    );
+    o.querySelector('#ck-save').onclick = async (e) => {
+      e.currentTarget.disabled = true;
+      try {
+        await onSave({ sleep_h: sleepH, energy, soreness, note: '' });
+        ctx.backOverlay('ckm');
+      } catch (err) {
+        alert(err.message || err);
+        e.currentTarget.disabled = false;
+      }
+    };
+  };
+  ctx.pushOverlay('ckm', () => o.remove());
+  document.body.appendChild(o);
+  o.onclick = (e) => {
+    if (e.target === o) ctx.backOverlay('ckm');
+  };
+  draw();
+}
+
+export function renderWeeklyComparisonHtml(data, uid) {
+  const td = Date.parse(data.today);
+  const thisMon = td - ((new Date(td).getUTCDay() + 6) % 7) * WKD;
+  const prevMon = thisMon - 7 * WKD;
+  const sThis = wkD(thisMon);
+  const sPrev = wkD(prevMon);
+  const ePrev = wkD(thisMon - WKD);
+
+  const calc = (from, to) => {
+    const ps = (data.posts || []).filter((p) => p.user_id === uid && p.date >= from && (!to || p.date <= to));
+    const ws = (data.walks || []).filter((w) => w.user_id === uid && w.date >= from && (!to || w.date <= to));
+    const days = new Set([...ps.map((p) => p.date), ...ws.map((w) => w.date)]).size;
+    const km = ws.reduce((s, w) => s + (+w.distance || 0), 0);
+    const steps = ws.reduce((s, w) => s + (+w.steps || 0), 0);
+    let vol = 0;
+    for (const p of ps) {
+      try {
+        const list = p.workout_json ? JSON.parse(p.workout_json) : [];
+        if (Array.isArray(list)) vol += list.reduce((a, x) => a + (x.sets || 1) * (x.reps || 1) * (x.kg || 0), 0);
+      } catch (e) {}
+    }
+    return { days, km, steps, vol: Math.round(vol) };
+  };
+
+  const cur = calc(sThis, null);
+  const prev = calc(sPrev, ePrev);
+  const badge = (a, b) => {
+    if (b <= 0) return a > 0 ? '<span class="delta-pill down">Mới ↗</span>' : '<span class="delta-pill flat">—</span>';
+    const pct = Math.round(((a - b) / b) * 100);
+    if (pct === 0) return '<span class="delta-pill flat">0%</span>';
+    return `<span class="delta-pill ${pct > 0 ? 'down' : 'up'}">${pct > 0 ? '+' : ''}${pct}%</span>`;
+  };
+
+  return `<div class="sf-card">
+    <div class="sf-row" style="justify-content:space-between;margin-bottom:10px">
+      <div>
+        <b>📈 Tuần này vs Tuần trước</b>
+        <div class="t-muted t-xs">Tự động so sánh tiến độ hoạt động của bạn</div>
+      </div>
+    </div>
+    <div class="wk-cmp-grid">
+      <div class="wk-cmp-item"><small>Ngày tập</small><b>${cur.days}</b>${badge(cur.days, prev.days)}</div>
+      <div class="wk-cmp-item"><small>km GPS</small><b>${cur.km.toFixed(1)}</b>${badge(cur.km, prev.km)}</div>
+      <div class="wk-cmp-item"><small>Bước chân</small><b>${cur.steps >= 1000 ? (cur.steps / 1000).toFixed(1) + 'k' : cur.steps}</b>${badge(cur.steps, prev.steps)}</div>
+      <div class="wk-cmp-item"><small>Tạ (kg)</small><b>${cur.vol >= 1000 ? (cur.vol / 1000).toFixed(1) + 'k' : cur.vol}</b>${badge(cur.vol, prev.vol)}</div>
+    </div>
   </div>`;
 }
 

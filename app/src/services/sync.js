@@ -33,6 +33,9 @@ function emptyData() {
     water_logs: [],
     reactions: [],
     challenges: [],
+    routines: [],
+    measurements: [],
+    checkins: [],
     hidden_new_items: 0,
     today: todayVN(),
     now: Date.now(),
@@ -107,6 +110,9 @@ class CloudStore {
       water_logs: remote.water_logs || [],
       reactions: remote.reactions || [],
       challenges: remote.challenges || [],
+      routines: remote.routines || [],
+      measurements: remote.measurements || [],
+      checkins: remote.checkins || [],
       hidden_new_items: remote.hidden_new_items || 0,
     };
     return this.data;
@@ -152,6 +158,31 @@ class CloudStore {
 
   async deleteChallenge(id) {
     await this.api('challenges/' + id, { method: 'DELETE' });
+    await this.pull();
+  }
+
+  async saveRoutine(name, exercises) {
+    await this.api('routines', { method: 'POST', body: { name, exercises } });
+    await this.pull();
+  }
+
+  async deleteRoutine(id) {
+    await this.api('routines/' + id, { method: 'DELETE' });
+    await this.pull();
+  }
+
+  async addMeasurement(payload) {
+    await this.api('measurements', { method: 'POST', body: payload });
+    await this.pull();
+  }
+
+  async deleteMeasurement(id) {
+    await this.api('measurements/' + id, { method: 'DELETE' });
+    await this.pull();
+  }
+
+  async saveCheckin(payload) {
+    await this.api('checkin', { method: 'POST', body: payload });
     await this.pull();
   }
 

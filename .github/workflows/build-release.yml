@@ -87,7 +87,7 @@ jobs:
           REPO: ${{ github.repository }}
           INPUT_NOTES: ${{ github.event.inputs.release_notes }}
         run: |
-          DEFAULT_NOTES="ShareFit v2.3.0 Mega Update: Vòng tiến độ tuần 3 lớp, Mục tiêu cá nhân & Uống nước, Bấm giờ nghỉ & Ghi bài tập Gym + Kỷ lục tạ PR/1RM, Tính Calo BMR/TDEE & Đường mục tiêu cân nặng, 16 Huy hiệu thành tích, Chuỗi nhiệt 12 tuần, Thử thách nhóm, Cảm xúc đa emoji, Chuông thông báo, GPS Auto-Pause/Giọng nói 1km/Splits/Biểu đồ độ cao/Phát lại lộ trình/Xuất GPX, Thẻ chia sẻ PNG, Tổng kết tháng & Chế độ đen thuần OLED!"
+          DEFAULT_NOTES="ShareFit v2.4.0 Pro Suite: Mẫu lịch tập Gym & Tập trực tiếp đánh dấu từng hiệp, Số đo vòng cơ thể + % Mỡ US Navy, Gợi ý Macro Đạm/Carb/Béo, Check-in thể trạng & Điểm Sẵn sàng, GPS Biến tốc HIIT/5K giọng nói, So sánh Tuần này vs Tuần trước, Bản đồ phục hồi nhóm cơ 48h, Máy tính 1RM/Xếp đĩa tạ/Dự đoán 5K-42K, Giãn cơ 5p & Thở 4-4-4-4, So sánh ảnh Trước & Sau, Thống kê trọn đời & Xuất CSV!"
           export NOTES="${INPUT_NOTES:-$DEFAULT_NOTES}"
           APK_SRC=$(find app/android/app/build/outputs/apk/release -name "*.apk" | head -n 1)
           APK_NAME="ShareFit-v${VER}.apk"
@@ -100,7 +100,7 @@ jobs:
             const meta = {
               version: ver,
               minNativeVersion: 1,
-              schemaVersion: 3,
+              schemaVersion: 4,
               notes: process.env.NOTES,
               bundleUrl: 'https://github.com/' + repo + '/releases/download/' + tag + '/web-bundle.zip',
               apkUrl: 'https://github.com/' + repo + '/releases/download/' + tag + '/ShareFit-v' + ver + '.apk',

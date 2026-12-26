@@ -82,6 +82,9 @@ const init = (db) =>
       db.prepare('CREATE TABLE IF NOT EXISTS water_logs(user_id TEXT,date TEXT,ml INTEGER,PRIMARY KEY(user_id,date))'),
       db.prepare('CREATE TABLE IF NOT EXISTS reactions(target_type TEXT,target_id INTEGER,user_id TEXT,emoji TEXT,created INTEGER,PRIMARY KEY(target_type,target_id,user_id))'),
       db.prepare('CREATE TABLE IF NOT EXISTS challenges(id INTEGER PRIMARY KEY AUTOINCREMENT,group_id INTEGER,creator_id TEXT,title TEXT,metric TEXT,target REAL,start_date TEXT,end_date TEXT,created INTEGER)'),
+      db.prepare('CREATE TABLE IF NOT EXISTS workout_routines(id INTEGER PRIMARY KEY AUTOINCREMENT,user_id TEXT,name TEXT,exercises TEXT,created INTEGER)'),
+      db.prepare('CREATE TABLE IF NOT EXISTS body_measurements(id INTEGER PRIMARY KEY AUTOINCREMENT,user_id TEXT,date TEXT,waist REAL,chest REAL,hips REAL,arms REAL,thighs REAL,neck REAL,body_fat REAL,created INTEGER)'),
+      db.prepare('CREATE TABLE IF NOT EXISTS daily_checkins(user_id TEXT,date TEXT,sleep_h REAL,energy INTEGER,soreness INTEGER,note TEXT,PRIMARY KEY(user_id,date))'),
     ]);
     // Safe migrations for existing v2.0/v2.1 tables
     for (const stmt of [
@@ -202,7 +205,7 @@ export default {
       await init(db);
 
       if (p === '/' || p === '/api/health') {
-        return J({ app: 'sharefit-sync', status: 'ok', api_ver: 3 });
+        return J({ app: 'sharefit-sync', status: 'ok', api_ver: 4 });
       }
 
       if (p === '/auth/mobile') {
@@ -213,7 +216,7 @@ export default {
       }
 
       if (p === '/api/config') {
-        return J({ gid: env.GOOGLE_CLIENT_ID, api_ver: 3 });
+        return J({ gid: env.GOOGLE_CLIENT_ID, api_ver: 4 });
       }
 
       if (p === '/api/login' && m === 'POST') {
@@ -256,7 +259,7 @@ export default {
         const ph = memberIds.map(() => '?').join(',');
         const activeGid = groupParam !== 'personal' && +groupParam > 0 && memberIds.length ? +groupParam : 0;
 
-        const [myGroupsRes, us, ps, ls, lk, cm, ws, wlk, wcm, gl, wt, rxs, chs] = await db.batch([
+        const [myGroupsRes, us, ps, ls, lk, cm, ws, wlk, wcm, gl, wt, rxs, chs, rtns, meas, chks] = await db.batch([
           db
             .prepare(
               `SELECT g.id, g.code, g.name, g.owner_id, g.created,
@@ -288,6 +291,9 @@ export default {
           activeGid
             ? db.prepare('SELECT id,group_id,creator_id,title,metric,target,start_date,end_date,created FROM challenges WHERE group_id=? ORDER BY created DESC').bind(activeGid)
             : db.prepare('SELECT id,group_id,creator_id,title,metric,target,start_date,end_date,created FROM challenges WHERE 1=0'),
+          db.prepare('SELECT id,name,exercises,created FROM workout_routines WHERE user_id=? ORDER BY created DESC LIMIT 30').bind(uid),
+          db.prepare('SELECT id,date,waist,chest,hips,arms,thighs,neck,body_fat,created FROM body_measurements WHERE user_id=? ORDER BY date DESC, created DESC LIMIT 40').bind(uid),
+          db.prepare('SELECT date,sleep_h,energy,soreness,note FROM daily_checkins WHERE user_id=? ORDER BY date DESC LIMIT 30').bind(uid),
         ]);
 
         const allPosts = ps.results || [];
@@ -321,6 +327,9 @@ export default {
           water_logs: wt.results || [],
           reactions: rxs.results || [],
           challenges: chs.results || [],
+          routines: rtns.results || [],
+          measurements: meas.results || [],
+          checkins: chks.results || [],
           hidden_new_items: hiddenPosts + hiddenWalks,
         });
       }
@@ -406,6 +415,58 @@ export default {
         return J({ ok: 1 });
       }
 
+      /* WORKOUT ROUTINES / TEMPLATES */
+      if (p === '/api/routines' && m === 'POST') {
+        const b = await req.json();
+        const name = String(b.name || '').trim().slice(0, 60) || 'Mẫu bài tập';
+        const exStr = (typeof b.exercises === 'string' ? b.exercises : JSON.stringify(b.exercises || [])).slice(0, 12000);
+        const r = await db
+          .prepare('INSERT INTO workout_routines(user_id,name,exercises,created) VALUES(?,?,?,?)')
+          .bind(uid, name, exStr, Date.now())
+          .run();
+        return J({ ok: 1, id: r.meta.last_row_id });
+      }
+
+      if (p.match(/^\/api\/routines\/\d+$/) && m === 'DELETE') {
+        await db.prepare('DELETE FROM workout_routines WHERE id=? AND user_id=?').bind(+p.split('/')[3], uid).run();
+        return J({ ok: 1 });
+      }
+
+      /* BODY MEASUREMENTS */
+      if (p === '/api/measurements' && m === 'POST') {
+        const b = await req.json();
+        const dt = /^\d{4}-\d{2}-\d{2}$/.test(String(b.date || '')) ? b.date : today();
+        const num = (v) => (+v > 0 && +v < 300 ? Math.round(+v * 10) / 10 : null);
+        const r = await db
+          .prepare('INSERT INTO body_measurements(user_id,date,waist,chest,hips,arms,thighs,neck,body_fat,created) VALUES(?,?,?,?,?,?,?,?,?,?)')
+          .bind(uid, dt, num(b.waist), num(b.chest), num(b.hips), num(b.arms), num(b.thighs), num(b.neck), +b.body_fat > 2 && +b.body_fat < 65 ? Math.round(+b.body_fat * 10) / 10 : null, Date.now())
+          .run();
+        return J({ ok: 1, id: r.meta.last_row_id });
+      }
+
+      if (p.match(/^\/api\/measurements\/\d+$/) && m === 'DELETE') {
+        await db.prepare('DELETE FROM body_measurements WHERE id=? AND user_id=?').bind(+p.split('/')[3], uid).run();
+        return J({ ok: 1 });
+      }
+
+      /* DAILY RECOVERY & READINESS CHECK-IN */
+      if (p === '/api/checkin' && m === 'POST') {
+        const b = await req.json();
+        const dt = /^\d{4}-\d{2}-\d{2}$/.test(String(b.date || '')) ? b.date : today();
+        const sleepH = Math.max(0, Math.min(24, Math.round((+b.sleep_h || 7) * 10) / 10));
+        const energy = Math.max(1, Math.min(5, Math.round(+b.energy || 4)));
+        const soreness = Math.max(1, Math.min(3, Math.round(+b.soreness || 1)));
+        const note = String(b.note || '').slice(0, 140);
+        await db
+          .prepare(
+            `INSERT INTO daily_checkins(user_id,date,sleep_h,energy,soreness,note) VALUES(?,?,?,?,?,?)
+             ON CONFLICT(user_id,date) DO UPDATE SET sleep_h=excluded.sleep_h,energy=excluded.energy,soreness=excluded.soreness,note=excluded.note`
+          )
+          .bind(uid, dt, sleepH, energy, soreness, note)
+          .run();
+        return J({ ok: 1 });
+      }
+
       /* GROUPS */
       if (p === '/api/groups' && m === 'POST') {
         const b = await req.json();
@@ -468,6 +529,9 @@ export default {
         if (av) list.push(av);
         const driveIds = list.map(extractDriveId).filter(Boolean);
         await db.batch([
+          db.prepare('DELETE FROM daily_checkins WHERE user_id=?').bind(uid),
+          db.prepare('DELETE FROM body_measurements WHERE user_id=?').bind(uid),
+          db.prepare('DELETE FROM workout_routines WHERE user_id=?').bind(uid),
           db.prepare('DELETE FROM reactions WHERE user_id=?').bind(uid),
           db.prepare('DELETE FROM water_logs WHERE user_id=?').bind(uid),
           db.prepare('DELETE FROM user_goals WHERE user_id=?').bind(uid),

@@ -4,7 +4,42 @@
 import 'maplibre-gl/dist/maplibre-gl.css';
 import { walkEngine, formatDuration, formatPace, formatKm, getWalkPrefs, setWalkPrefs } from '../services/walkEngine.js';
 import { store } from '../services/sync.js';
-import { hapticLight, hapticMedium } from '../services/haptics.js';
+import { hapticLight, hapticMedium, hapticSuccess, speakVN } from '../services/haptics.js';
+
+const COACH_MODES = [
+  { id: 'free', name: 'Tự do (Không giới hạn)', desc: 'Ghi GPS tự do theo nhịp của bạn', type: 'free' },
+  { id: 'fatburn', name: 'Đốt mỡ HIIT 30 phút', desc: 'Luân phiên 2p đi nhanh / 1p đi chậm (10 hiệp)', type: 'interval', fastSec: 120, slowSec: 60, rounds: 10 },
+  { id: 'c25k', name: 'Chạy 5K người mới', desc: 'Luân phiên 1p chạy nhẹ / 2p đi bộ (8 hiệp)', type: 'interval', fastSec: 60, slowSec: 120, rounds: 8 },
+  { id: 'km3', name: 'Mục tiêu 3 km', desc: 'Thông báo giọng nói tại mốc 50% & 100%', type: 'dist', targetKm: 3 },
+  { id: 'km5', name: 'Mục tiêu 5 km', desc: 'Chinh phục 5K với mốc hướng dẫn tự động', type: 'dist', targetKm: 5 },
+];
+let activeCoachId = localStorage.getItem('sf_walk_coach') || 'free';
+let lastCoachCueKey = '';
+
+function getCoachStatusText(snap) {
+  const m = COACH_MODES.find((x) => x.id === activeCoachId) || COACH_MODES[0];
+  if (m.type === 'free') return { title: '🎯 Chế độ: Tự do', sub: 'Chạm chọn bài tập biến tốc / mục tiêu ▾', cueKey: '' };
+  if (snap.status === 'idle') return { title: `🎯 ${m.name}`, sub: m.desc, cueKey: '' };
+  if (m.type === 'dist') {
+    const pct = Math.min(100, Math.round((snap.distanceKm / m.targetKm) * 100));
+    const cueKey = pct >= 100 ? 'd100' : pct >= 50 ? 'd50' : '';
+    const cueText = pct >= 100 ? `Chúc mừng bạn đã hoàn thành mục tiêu ${m.targetKm} ki lô mét!` : `Bạn đã đi được một nửa chặng đường, cố lên!`;
+    return { title: `🎯 ${m.name} (${pct}%)`, sub: `${formatKm(snap.distanceKm, 2)} / ${m.targetKm} km`, cueKey, cueText };
+  }
+  const cycle = m.fastSec + m.slowSec;
+  const round = Math.min(m.rounds, Math.floor(snap.elapsedSec / cycle) + 1);
+  const inCycle = snap.elapsedSec % cycle;
+  const isFast = inCycle < m.fastSec;
+  const left = isFast ? m.fastSec - inCycle : cycle - inCycle;
+  const cueKey = `r${round}-${isFast ? 'f' : 's'}`;
+  const cueText = isFast ? `Hiệp ${round}. Bắt đầu tăng tốc!` : `Hiệp ${round}. Đi chậm hồi sức!`;
+  return {
+    title: `${isFast ? '🔥 TĂNG TỐC' : '💨 HỒI SỨC'} · Hiệp ${round}/${m.rounds}`,
+    sub: `Còn ${formatDuration(left)} · ${m.name}`,
+    cueKey,
+    cueText,
+  };
+}
 
 let _mlPromise = null;
 async function loadMapLibre() {
@@ -201,6 +236,13 @@ export function renderWalkScreenHtml(snap) {
 
       <div class="walk-sheet">
         <div class="sheet-handle" id="walk-sheet-toggle" title="Mở rộng chỉ số"></div>
+        ${(() => {
+          const cs = getCoachStatusText(snap);
+          return `<div class="coach-banner" id="walk-coach-pick">
+            <div><b id="wk-coach-t">${cs.title}</b><div class="t-muted" id="wk-coach-s" style="font-size:11px">${cs.sub}</div></div>
+            <span style="color:var(--blue);font-weight:800;font-size:11.5px;white-space:nowrap">${isIdle ? 'Đổi ▾' : 'LIVE'}</span>
+          </div>`;
+        })()}
         <div class="walk-primary-stats">
           <div><b id="wk-dist">${formatKm(snap.distanceKm, 2)}</b><small>Distance (km)</small></div>
           <div><b id="wk-dur">${formatDuration(snap.elapsedSec)}</b><small>Duration</small></div>
@@ -355,6 +397,38 @@ export async function mountLiveWalkMap(ctx) {
   });
 
   document.getElementById('walk-hist-btn')?.addEventListener('click', () => ctx.openWalkHistory());
+  document.getElementById('walk-coach-pick')?.addEventListener('click', () => {
+    if (walkEngine.status !== 'idle') return;
+    hapticLight();
+    const o = document.createElement('div');
+    o.className = 'ov';
+    o.innerHTML = `<div class="cb">
+      <div class="sf-row" style="justify-content:space-between;margin-bottom:10px">
+        <b style="font-size:17px">🎯 Chế độ bài tập GPS</b>
+        <button id="cm-x" style="width:34px;height:34px;padding:0;border-radius:10px">✕</button>
+      </div>
+      ${COACH_MODES.map(
+        (m) => `<button class="btn-full ${activeCoachId === m.id ? 'btn-primary' : ''}" style="margin-bottom:8px;text-align:left;padding:11px 14px" data-cm="${m.id}">
+          <b style="display:block;font-size:14px">${m.name}</b>
+          <span style="font-size:11.5px;opacity:0.85;font-weight:500">${m.desc}</span>
+        </button>`
+      ).join('')}
+    </div>`;
+    ctx.pushOverlay('cm', () => o.remove());
+    document.body.appendChild(o);
+    o.querySelector('#cm-x').onclick = () => ctx.backOverlay('cm');
+    o.onclick = (e) => {
+      if (e.target === o) ctx.backOverlay('cm');
+      const b = e.target.closest('[data-cm]');
+      if (b) {
+        activeCoachId = b.dataset.cm;
+        localStorage.setItem('sf_walk_coach', activeCoachId);
+        lastCoachCueKey = '';
+        ctx.backOverlay('cm');
+        ctx.render(true);
+      }
+    };
+  });
   bindWalkActionButtons(ctx);
   walkEngine.startPreviewGps();
 
@@ -392,6 +466,17 @@ export async function mountLiveWalkMap(ctx) {
     if (stEl) stEl.textContent = String(s.steps);
     if (cEl) cEl.textContent = String(s.calories);
     if (eEl) eEl.textContent = s.elevGain + 'm';
+
+    const cs = getCoachStatusText(s);
+    const ctEl = document.getElementById('wk-coach-t');
+    const csEl = document.getElementById('wk-coach-s');
+    if (ctEl) ctEl.textContent = cs.title;
+    if (csEl) csEl.textContent = cs.sub;
+    if (cs.cueKey && cs.cueKey !== lastCoachCueKey && s.status === 'running') {
+      lastCoachCueKey = cs.cueKey;
+      hapticSuccess();
+      if (getWalkPrefs().voiceCue && cs.cueText) speakVN(cs.cueText);
+    }
 
     const badge = document.getElementById('walk-gps-badge');
     if (badge) badge.className = 'gps-badge ' + (s.accuracy <= 15 ? 'strong' : s.accuracy <= 35 ? 'good' : '');

@@ -49,7 +49,16 @@ import {
   renderTdeeCardHtml,
   renderHeatmapHtml,
   openGoalsModal,
+  renderReadinessCardHtml,
+  openCheckinModal,
+  renderWeeklyComparisonHtml,
 } from './features/fitnessTools.js';
+import { openRoutinesModal, openLiveGymSessionModal } from './features/routines.js';
+import { renderMeasurementsCardHtml, openAddMeasurementModal } from './features/measurements.js';
+import { renderMuscleMapCardHtml } from './features/muscleMap.js';
+import { openFitnessCalcModal } from './features/gymCalc.js';
+import { openRecoveryModal } from './features/recoveryTools.js';
+import { openBeforeAfterModal } from './features/beforeAfter.js';
 import { renderChallengesHtml, openCreateChallengeModal } from './features/challenges.js';
 import { buildNotifications, openNotificationsModal } from './features/notifications.js';
 
@@ -87,6 +96,8 @@ const S = {
   installedVersion: APP_CONFIG.APP_VERSION,
   selectedFiles: [],
   draftWorkout: [],
+  draftTitle: '',
+  macroMode: 'maint',
   walkFilter: 'ALL',
   walkQuery: '',
   albumQuery: '',
@@ -470,12 +481,14 @@ function renderCalTab() {
     </div>
 
     <div class="quick-strip">
+      <button class="quick-btn" id="q-routines"><span>📋</span>Lịch Gym</button>
       <button class="quick-btn" id="q-timer"><span>⏱️</span>Nghỉ Gym</button>
       <button class="quick-btn" id="q-goals"><span>🎯</span>Mục tiêu</button>
-      <button class="quick-btn" id="q-badges"><span>🏆</span>Huy hiệu ${unlockedCount}/${myBadges.length}</button>
+      <button class="quick-btn" id="q-badges"><span>🏆</span>${unlockedCount}/${myBadges.length}</button>
     </div>
 
     ${renderWaterCardHtml(wp.waterMl, wp.goals.daily_water || 2000)}
+    ${renderReadinessCardHtml(d.checkins, d.today)}
 
     ${
       d.hidden_new_items > 0
@@ -533,6 +546,7 @@ function renderCalTab() {
           </div>`
         : ''
     }
+    ${renderWeeklyComparisonHtml(d, d.me)}
   `;
 }
 
@@ -567,16 +581,17 @@ function renderAddTab() {
 
     <div class="sf-card">
       <label class="fld-lbl">Tiêu đề</label>
-      <input id="ti" maxlength="80" placeholder="VD: Buổi tập lưng xô / Chạy 5km">
+      <input id="ti" maxlength="80" value="${esc(S.draftTitle || '')}" placeholder="VD: Buổi tập lưng xô / Chạy 5km">
       <label class="fld-lbl">Ghi chú</label>
       <textarea id="no" rows="3" maxlength="500" placeholder="Cảm nhận buổi tập hôm nay..."></textarea>
       <div class="sf-grid-2">
         <div><label class="fld-lbl">Cân nặng (kg)</label><input id="pw" type="number" step="0.1" placeholder="Tuỳ chọn"></div>
         <div><label class="fld-lbl">Chiều cao (cm)</label><input id="ph" type="number" step="0.1" placeholder="Tuỳ chọn"></div>
       </div>
-      <button class="btn-soft btn-full" id="btn-open-gym-builder" style="margin-bottom:10px">
-        🏋️ ${S.draftWorkout.length ? `Chỉnh sửa bài tập Gym (${S.draftWorkout.length} bài)` : 'Thêm chi tiết bài tập Gym (Hiệp × Lần × Tạ)'}
-      </button>
+      <div class="sf-grid-2" style="margin-bottom:10px;gap:8px">
+        <button class="btn-soft" id="btn-open-routines" style="padding:10px 8px;font-size:12.5px">📋 Mẫu lịch tập</button>
+        <button class="btn-soft" id="btn-open-gym-builder" style="padding:10px 8px;font-size:12.5px">🏋️ ${S.draftWorkout.length ? `Sửa bài (${S.draftWorkout.length})` : 'Tự thêm bài Gym'}</button>
+      </div>
       ${S.draftWorkout.length ? `<div style="margin-bottom:12px">${renderWorkoutBreakdownHtml(S.draftWorkout, esc)}</div>` : ''}
       <button class="btn-primary btn-full" id="btn-submit-post">Đăng bài lên Drive</button>
       <p id="post-st" class="t-muted t-xs" style="text-align:center;margin:10px 0 0"></p>
@@ -630,7 +645,16 @@ function renderBodyTab() {
       </div>
     </div>
 
-    ${renderTdeeCardHtml(l0, me, d.goals)}
+    ${renderTdeeCardHtml(l0, me, d.goals, S.macroMode)}
+
+    ${renderMeasurementsCardHtml(d.measurements, l0, me, esc)}
+
+    ${renderMuscleMapCardHtml(d, d.me)}
+
+    <div class="sf-grid-2" style="margin:12px 0;gap:8px">
+      <button class="btn-soft" id="btn-body-calc" style="padding:11px 8px;font-size:12.5px">🧮 1RM &amp; Đĩa tạ</button>
+      <button class="btn-soft" id="btn-body-recov" style="padding:11px 8px;font-size:12.5px">🧘 Giãn cơ &amp; Thở</button>
+    </div>
 
     ${renderGymPrCardHtml(d.posts, d.me, esc)}
 
@@ -908,7 +932,7 @@ function renderProfileTab() {
       : allPs;
     const totalImgs = ps.reduce((s, p) => s + parseImgs(p).length, 0);
     return `
-      <div class="sub-hd"><button id="sub-back">‹</button><h2>Album ảnh (${totalImgs})</h2></div>
+      <div class="sub-hd"><button id="sub-back">‹</button><h2 style="flex:1">Album ảnh (${totalImgs})</h2>${allPs.length >= 2 ? '<button class="btn-soft" id="btn-open-ba" style="width:auto;height:36px;padding:0 11px;font-size:12px">🪞 Trước &amp; Sau</button>' : ''}</div>
       <input id="album-search" placeholder="🔍 Tìm theo tiêu đề, ghi chú, ngày..." value="${esc(S.albumQuery || '')}" style="margin-bottom:12px">
       ${
         ps.length
@@ -959,6 +983,7 @@ function renderProfileTab() {
           <div><div style="font-size:28px;font-weight:900">${formatKm(totKm, 2)} km</div><div style="font-size:12px;opacity:.85">Tổng quãng đường</div></div>
           <div><div style="font-size:28px;font-weight:900">${totSteps.toLocaleString('vi-VN')}</div><div style="font-size:12px;opacity:.85">Tổng số bước</div></div>
         </div>
+        <button class="btn-soft btn-full" id="btn-walk-race-pred" style="margin-top:12px;padding:9px;font-size:12.5px;background:rgba(8,12,20,0.45)">⏱️ Dự đoán thành tích 5K / 10K / 21K</button>
       </div>
       <div class="ctb" style="margin:0 0 8px">
         ${['ALL', 'Walk', 'Run', 'Hike', 'Cycle']
@@ -1020,6 +1045,15 @@ function renderProfileTab() {
   const u = getUser(d.me);
   const myPosts = d.posts.filter((p) => p.user_id === d.me);
   const myWalks = (d.walks || []).filter((w) => w.user_id === d.me);
+  const myLifeKm = myWalks.reduce((s, w) => s + (+w.distance || 0), 0);
+  const myLifeCal = myWalks.reduce((s, w) => s + (+w.calories || 0), 0);
+  let myLifeVol = 0;
+  for (const p of myPosts) {
+    try {
+      const exs = p.workout_json ? JSON.parse(p.workout_json) : [];
+      if (Array.isArray(exs)) myLifeVol += exs.reduce((a, x) => a + (x.sets || 1) * (x.reps || 1) * (x.kg || 0), 0);
+    } catch (e) {}
+  }
   const fr = buildVideoPlan(d, S.vr);
   const lastDrive = localStorage.getItem('sf_drive_last_sync');
 
@@ -1037,6 +1071,12 @@ function renderProfileTab() {
           </div>
           <input type="file" id="av-file" accept="image/*" hidden>
         </div>
+      </div>
+      <div class="life-stats-grid">
+        <div><b>${userStats(d.me).days}</b><small>Ngày tập</small></div>
+        <div><b>${myLifeKm.toFixed(1)}</b><small>km GPS</small></div>
+        <div><b>${(myLifeVol / 1000).toFixed(1)}t</b><small>Tấn tạ</small></div>
+        <div><b>${myLifeCal}</b><small>Calo GPS</small></div>
       </div>
     </div>
 
@@ -1068,6 +1108,18 @@ function renderProfileTab() {
       <div class="sf-ico teal">🎯</div>
       <div class="sf-row-mid"><b>Mục tiêu cá nhân</b><span>${d.goals?.weekly_days || 5} buổi/tuần · ${d.goals?.weekly_km || 15} km · ${(d.goals?.daily_water || 2000) / 1000}L nước</span></div>
       <div class="sf-row-end">Sửa ›</div>
+    </div>
+
+    <div class="sf-link-row" id="go-calc">
+      <div class="sf-ico sky">🧮</div>
+      <div class="sf-row-mid"><b>Máy tính 1RM, Đĩa tạ &amp; 5K/21K</b><span>Tính sức mạnh tối đa, xếp tạ đòn &amp; dự đoán thành tích chạy</span></div>
+      <div class="sf-row-end">Mở ›</div>
+    </div>
+
+    <div class="sf-link-row" id="go-recov">
+      <div class="sf-ico emerald">🧘</div>
+      <div class="sf-row-mid"><b>Giãn cơ 5 phút &amp; Thở hạ nhiệt</b><span>6 động tác giãn cơ giọng nói &amp; bài thở 4–4–4–4</span></div>
+      <div class="sf-row-end">Tập ›</div>
     </div>
 
     <div class="sf-link-row" id="go-walkhist">
@@ -1103,6 +1155,7 @@ function renderProfileTab() {
         <button class="btn-soft" id="btn-drive-refresh">Làm mới Drive</button>
         <button class="btn-soft" id="btn-drive-restore">Khôi phục từ Drive</button>
       </div>
+      <button class="btn-ghost btn-full" id="btn-export-csv" style="margin-top:8px;font-size:12.5px;border:1px solid var(--line)">📥 Xuất bảng dữ liệu Excel (.CSV)</button>
     </div>
 
     <div class="sf-card">
@@ -1398,6 +1451,47 @@ function openGoalsHelper() {
   );
 }
 
+function openRoutinesHelper() {
+  openRoutinesModal(
+    store.data,
+    {
+      onLoadToPost: (name, exList) => {
+        S.draftTitle = name;
+        S.draftWorkout = exList;
+        S.tab = 'add';
+        render();
+        toast(`Đã nạp lịch "${name}" vào bài đăng!`);
+      },
+      onStartLive: (name, exList) => {
+        openLiveGymSessionModal(
+          name,
+          exList,
+          (rName, doneList, mins) => {
+            S.draftTitle = `${rName} (${mins}p)`;
+            S.draftWorkout = doneList;
+            S.tab = 'add';
+            render();
+            toast(`Hoàn thành buổi tập ${mins} phút! Chọn ảnh để đăng bài ngay 💪`);
+          },
+          ctx
+        );
+      },
+      onSaveCustom: S.draftWorkout.length
+        ? async (name) => {
+            await store.saveRoutine(name, S.draftWorkout);
+            hapticSuccess();
+            toast(`Đã lưu mẫu lịch "${name}"!`);
+          }
+        : null,
+      onDeleteCustom: async (id) => {
+        await store.deleteRoutine(id);
+        toast('Đã xoá mẫu lịch tập');
+      },
+    },
+    ctx
+  );
+}
+
 function bindCalEvents() {
   $('#inline-upd-link')?.addEventListener('click', (e) => {
     e.preventDefault();
@@ -1406,6 +1500,10 @@ function bindCalEvents() {
   $('#hero-rings-tap')?.addEventListener('click', () => {
     hapticLight();
     openGoalsHelper();
+  });
+  $('#q-routines')?.addEventListener('click', () => {
+    hapticLight();
+    openRoutinesHelper();
   });
   $('#q-timer')?.addEventListener('click', () => {
     hapticLight();
@@ -1420,6 +1518,20 @@ function bindCalEvents() {
     S.tab = 'me';
     S.sub = 'badges';
     render();
+  });
+  $('#btn-open-checkin')?.addEventListener('click', () => {
+    hapticLight();
+    const todayCk = (store.data.checkins || []).find((c) => c.date === store.data.today) || null;
+    openCheckinModal(
+      todayCk,
+      async (payload) => {
+        await store.saveCheckin(payload);
+        hapticSuccess();
+        render(true);
+        toast('Đã lưu check-in thể trạng hôm nay! ⚡');
+      },
+      ctx
+    );
   });
 
   const adjustWater = async (delta) => {
@@ -1542,6 +1654,10 @@ function bindAddEvents() {
     S.selectedFiles = [...e.target.files].slice(0, 10);
     render(true);
   });
+  $('#btn-open-routines')?.addEventListener('click', () => {
+    hapticLight();
+    openRoutinesHelper();
+  });
   $('#btn-open-gym-builder')?.addEventListener('click', () => {
     hapticLight();
     openGymBuilderModal(
@@ -1577,6 +1693,7 @@ function bindAddEvents() {
       );
       S.selectedFiles = [];
       S.draftWorkout = [];
+      S.draftTitle = '';
       S.pd = null;
       S.sel = d;
       S.mon = new Date(d + 'T00:00');
@@ -1602,6 +1719,38 @@ function bindBodyEvents() {
   $('#btn-edit-goals')?.addEventListener('click', () => {
     hapticLight();
     openGoalsHelper();
+  });
+  document.querySelectorAll('[data-macro-mode]').forEach((el) =>
+    el.addEventListener('click', () => {
+      hapticLight();
+      S.macroMode = el.dataset.macroMode;
+      render(true);
+    })
+  );
+  $('#btn-add-meas')?.addEventListener('click', () => {
+    hapticLight();
+    const d = store.data;
+    openAddMeasurementModal(
+      (d.measurements || [])[0] || null,
+      getMyLatestBody(),
+      getUser(d.me),
+      async (payload) => {
+        await store.addMeasurement(payload);
+        hapticSuccess();
+        render(true);
+        toast('Đã lưu số đo vòng cơ thể! 📏');
+      },
+      ctx
+    );
+  });
+  $('#btn-body-calc')?.addEventListener('click', () => {
+    hapticLight();
+    const bestW = (store.data.walks || []).filter((w) => w.user_id === store.data.me && +w.distance >= 1).sort((a, b) => (+a.avg_pace || 9999) - (+b.avg_pace || 9999))[0] || null;
+    openFitnessCalcModal('1rm', bestW, ctx);
+  });
+  $('#btn-body-recov')?.addEventListener('click', () => {
+    hapticLight();
+    openRecoveryModal(ctx);
   });
   document.querySelectorAll('[data-bhr]').forEach((b) =>
     b.addEventListener('click', () => {
@@ -1678,6 +1827,11 @@ function bindProfileEvents() {
     return;
   }
   if (S.sub === 'album') {
+    $('#btn-open-ba')?.addEventListener('click', () => {
+      hapticLight();
+      const myPs = store.data.posts.filter((p) => p.user_id === store.data.me);
+      openBeforeAfterModal(myPs, ctx);
+    });
     const inp = $('#album-search');
     if (inp) {
       inp.addEventListener('input', () => {
@@ -1694,6 +1848,11 @@ function bindProfileEvents() {
     return;
   }
   if (S.sub === 'walkhist') {
+    $('#btn-walk-race-pred')?.addEventListener('click', () => {
+      hapticLight();
+      const bestW = (store.data.walks || []).filter((w) => w.user_id === store.data.me && +w.distance >= 1).sort((a, b) => (+a.avg_pace || 9999) - (+b.avg_pace || 9999))[0] || null;
+      openFitnessCalcModal('race', bestW, ctx);
+    });
     document.querySelectorAll('[data-wf]').forEach((b) =>
       b.addEventListener('click', () => {
         hapticLight();
@@ -1780,6 +1939,35 @@ function bindProfileEvents() {
   $('#go-goals')?.addEventListener('click', () => {
     hapticLight();
     openGoalsHelper();
+  });
+  $('#go-calc')?.addEventListener('click', () => {
+    hapticLight();
+    const bestW = (store.data.walks || []).filter((w) => w.user_id === store.data.me && +w.distance >= 1).sort((a, b) => (+a.avg_pace || 9999) - (+b.avg_pace || 9999))[0] || null;
+    openFitnessCalcModal('1rm', bestW, ctx);
+  });
+  $('#go-recov')?.addEventListener('click', () => {
+    hapticLight();
+    openRecoveryModal(ctx);
+  });
+  $('#btn-export-csv')?.addEventListener('click', () => {
+    hapticLight();
+    const d = store.data;
+    const rows = ['Loai,Ngay,ChiTiet,GiaTri1,GiaTri2,GiaTri3'];
+    for (const w of (d.walks || []).filter((x) => x.user_id === d.me)) {
+      rows.push(`GPS,${w.date},${w.activity || 'Walk'},${w.distance || 0}km,${w.steps || 0}buoc,${w.calories || 0}kcal`);
+    }
+    for (const l of (d.logs || []).filter((x) => x.user_id === d.me)) {
+      rows.push(`CoThe,${l.date},CanNang,${l.weight}kg,${l.height}cm,`);
+    }
+    const blob = new Blob(['\uFEFF' + rows.join('\n')], { type: 'text/csv;charset=utf-8' });
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = `sharefit-export-${d.today || 'data'}.csv`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+    toast('Đã xuất bảng dữ liệu Excel (.CSV)! 📥');
   });
   $('#btn-toggle-oled')?.addEventListener('click', () => {
     hapticLight();
@@ -2008,6 +2196,22 @@ async function bootstrap() {
           created: Date.now() - 1800000,
         },
         {
+          id: 100,
+          user_id: 'u1',
+          date: '2026-12-18',
+          img: demoSvg,
+          imgs: JSON.stringify([demoSvg]),
+          weight: 68.5,
+          height: 172,
+          title: 'Khởi động tháng 12 · Squat & Lưng',
+          note: 'Bắt đầu chu kỳ siết mỡ mới!',
+          workout_json: JSON.stringify([
+            { name: 'Squat tạ đòn', sets: 4, reps: 8, kg: 70 },
+            { name: 'Kéo xô rộng tay (Lat Pulldown)', sets: 3, reps: 10, kg: 50 },
+          ]),
+          created: Date.now() - 8 * 86400000,
+        },
+        {
           id: 102,
           user_id: 'u2',
           date: yd,
@@ -2123,6 +2327,22 @@ async function bootstrap() {
       comments: [{ id: 1, post_id: 101, user_id: 'u2', text: 'Tạ lên đều quá bạn ơi! 🔥', created: Date.now() - 500000 }],
       walk_likes: [],
       walk_comments: [{ id: 1, walk_id: 10, user_id: 'u2', text: 'Pace đi bộ đẹp ghê!', created: Date.now() - 400000 }],
+      routines: [
+        {
+          id: 901,
+          name: 'Lịch tập tối ưa thích',
+          exercises: JSON.stringify([
+            { name: 'Đẩy ngực ngang (Bench Press)', sets: 4, reps: 8, kg: 60 },
+            { name: 'Kéo xô rộng tay (Lat Pulldown)', sets: 3, reps: 10, kg: 45 },
+          ]),
+          created: Date.now() - 100000,
+        },
+      ],
+      measurements: [
+        { id: 2, date: td, waist: 77.5, neck: 37.5, chest: 96, hips: 93, arms: 34.5, thighs: 55.5, body_fat: 14.2, created: Date.now() },
+        { id: 1, date: '2026-12-10', waist: 79.0, neck: 37.5, chest: 95, hips: 93.5, arms: 34.0, thighs: 55.0, body_fat: 15.6, created: Date.now() - 16 * 86400000 },
+      ],
+      checkins: [{ date: td, sleep_h: 7.5, energy: 4, soreness: 1, note: '' }],
       hidden_new_items: 0,
     };
     // DEV-only in-memory API handler so QA clicks work without hitting production server
@@ -2134,6 +2354,23 @@ async function bootstrap() {
         return { ok: true };
       }
       if (path === 'water' && opts.method === 'POST') return { ok: true };
+      if (path === 'checkin' && opts.method === 'POST') {
+        store.data.checkins = [{ date: td, ...b }, ...(store.data.checkins || []).filter((c) => c.date !== td)];
+        return { ok: true };
+      }
+      if (path === 'measurements' && opts.method === 'POST') {
+        store.data.measurements.unshift({ id: Date.now(), date: td, ...b, created: Date.now() });
+        return { ok: true };
+      }
+      if (path === 'routines' && opts.method === 'POST') {
+        store.data.routines.unshift({ id: Date.now(), name: b.name, exercises: JSON.stringify(b.exercises || []), created: Date.now() });
+        return { ok: true };
+      }
+      if (path.startsWith('routines/') && opts.method === 'DELETE') {
+        const rid = +path.split('/')[1];
+        store.data.routines = store.data.routines.filter((r) => r.id !== rid);
+        return { ok: true };
+      }
       if (path === 'react' && opts.method === 'POST') {
         const idx = store.data.reactions.findIndex(
           (r) => r.target_type === b.target_type && r.target_id === b.target_id && r.user_id === 'u1' && r.emoji === b.emoji
