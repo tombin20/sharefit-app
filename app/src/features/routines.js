@@ -1,6 +1,26 @@
 // Saved Gym Workout Templates & Interactive Live Gym Session Mode
 import { hapticLight, hapticSuccess } from '../services/haptics.js';
 import { openRestTimerModal } from './gymTimer.js';
+import { shareTextNative } from './socialShare.js';
+import { store } from '../services/sync.js';
+
+function encodeRoutineShareCode(name, exercises) {
+  const compact = { n: String(name || 'Giáo án').slice(0, 48), e: (exercises || []).slice(0, 14) };
+  const utf8 = encodeURIComponent(JSON.stringify(compact));
+  return 'SHAREFIT_RTN:' + btoa(utf8);
+}
+
+function decodeRoutineShareCode(raw) {
+  const m = String(raw || '').match(/SHAREFIT_RTN:([A-Za-z0-9+/=]+)/);
+  if (!m) return null;
+  try {
+    const obj = JSON.parse(decodeURIComponent(atob(m[1])));
+    if (!obj || !Array.isArray(obj.e) || !obj.e.length) return null;
+    return { name: String(obj.n || 'Giáo án bạn bè').slice(0, 56), exercises: obj.e };
+  } catch (e) {
+    return null;
+  }
+}
 
 export const STARTER_ROUTINES = [
   {
@@ -110,13 +130,16 @@ export function openRoutinesModal(data, { onLoadToPost, onStartLive, onSaveCusto
             ? list
                 .map(
                   (r, i) => `<div style="background:#0c121e;border:1px solid var(--line);border-radius:16px;padding:12px;margin-bottom:10px">
-                    <div class="sf-row" style="justify-content:space-between;margin-bottom:6px">
-                      <b style="font-size:14.5px;color:#fff">${ctx.esc(r.name)}</b>
-                      ${
-                        r.starter
-                          ? `<span class="walk-badge" style="font-size:10.5px">${ctx.esc(r.tag)}</span>`
-                          : `<button data-del-rtn="${r.id}" class="btn-danger" style="padding:3px 8px;font-size:11px">Xoá</button>`
-                      }
+                    <div class="sf-row" style="justify-content:space-between;margin-bottom:6px;gap:6px">
+                      <b style="font-size:14px;color:#fff;flex:1;min-width:0">${ctx.esc(r.name)}</b>
+                      <div style="display:flex;gap:5px;align-items:center;flex-shrink:0">
+                        <button data-share-rtn="${i}" class="btn-soft" style="padding:3px 8px;font-size:11px" title="Chia sẻ giáo án cho bạn bè">📤 Gửi bạn</button>
+                        ${
+                          r.starter
+                            ? `<span class="walk-badge" style="font-size:10px">${ctx.esc(r.tag)}</span>`
+                            : `<button data-del-rtn="${r.id}" class="btn-danger" style="padding:3px 8px;font-size:11px">Xoá</button>`
+                        }
+                      </div>
                     </div>
                     <div class="t-muted t-xs" style="margin-bottom:10px">
                       ${r.exercises.map((e) => `${ctx.esc(e.name)} (${e.sets}×${e.reps})`).slice(0, 3).join(' · ')}${r.exercises.length > 3 ? ` +${r.exercises.length - 3} bài` : ''}
@@ -136,6 +159,7 @@ export function openRoutinesModal(data, { onLoadToPost, onStartLive, onSaveCusto
           ? `<button class="btn-soft btn-full" id="rtn-save-cur" style="margin-top:8px;font-size:13px">+ Lưu nhanh lịch mẫu từ nháp hiện tại</button>`
           : ''
       }
+      <button class="btn-ghost btn-full" id="rtn-import-code" style="margin-top:7px;font-size:12.5px;border:1px solid var(--line)">📥 Nhập mã giáo án từ bạn bè</button>
     </div>`;
 
     o.querySelector('#rtn-x').onclick = () => ctx.backOverlay('rtn');
@@ -168,6 +192,35 @@ export function openRoutinesModal(data, { onLoadToPost, onStartLive, onSaveCusto
         draw();
       })
     );
+    o.querySelectorAll('[data-share-rtn]').forEach((b) =>
+      b.addEventListener('click', () => {
+        hapticLight();
+        const r = list[+b.dataset.shareRtn];
+        if (!r) return;
+        const code = encodeRoutineShareCode(r.name, r.exercises);
+        const lines = r.exercises.map((e, idx) => `${idx + 1}. ${e.name} — ${e.sets}×${e.reps}${e.kg ? ` (${e.kg}kg)` : ''}`).join('\n');
+        const txt = `🏋️ Giáo án Gym "${r.name}" trên ShareFit:\n${lines}\n\n📥 Mở Lịch Gym trong ShareFit → "Nhập mã giáo án" và dán mã sau:\n${code}`;
+        shareTextNative(`Giáo án Gym: ${r.name}`, txt, ctx.toast);
+      })
+    );
+    o.querySelector('#rtn-import-code')?.addEventListener('click', async () => {
+      const raw = prompt('Dán tin nhắn hoặc mã SHAREFIT_RTN:... từ bạn bè:');
+      if (!raw) return;
+      const decoded = decodeRoutineShareCode(raw);
+      if (!decoded) {
+        alert('Mã giáo án không hợp lệ. Hãy copy đúng đoạn có SHAREFIT_RTN:...');
+        return;
+      }
+      try {
+        await store.saveRoutine(decoded.name, decoded.exercises);
+        hapticSuccess();
+        tab = 'mine';
+        draw();
+        ctx.toast('📥 Đã nhập giáo án "' + decoded.name + '"!');
+      } catch (err) {
+        alert('Không lưu được giáo án: ' + (err.message || err));
+      }
+    });
     o.querySelector('#rtn-save-cur')?.addEventListener('click', async () => {
       const nm = prompt('Đặt tên cho mẫu lịch tập này:', 'Buổi tập của tôi');
       if (!nm || !nm.trim()) return;

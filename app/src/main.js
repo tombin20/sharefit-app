@@ -64,6 +64,8 @@ import { renderChallengesHtml, openCreateChallengeModal } from './features/chall
 import { buildNotifications, openNotificationsModal } from './features/notifications.js';
 import { renderAiCoachHomeCard, openAiCoachModal } from './features/aiCoach.js';
 import { renderPowerRankTabHtml, openDuelModal } from './features/powerDuel.js';
+import { renderSquadPulseCardHtml, openSquadHubModal, computeSquadPulse, nudgeFriend } from './features/squadHub.js';
+import { openGroupInviteModal } from './features/socialShare.js';
 
 const $ = (s) => document.querySelector(s);
 const esc = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
@@ -351,6 +353,11 @@ function renderPostCard(p) {
     ${p.title ? `<div class="post-title">${esc(p.title)}</div>` : ''}
     ${p.note ? `<div class="post-note">${esc(p.note)}</div>` : ''}
     ${renderWorkoutBreakdownHtml(p.workout_json, esc)}
+    ${
+      p.user_id !== d.me && p.workout_json
+        ? `<button class="btn-soft btn-full" data-clone-post-gym="${p.id}" style="margin:6px 0 8px;padding:7px 10px;font-size:12px">📋 Lưu giáo án Gym này vào Lịch của tôi</button>`
+        : ''
+    }
     ${mediaHtml}
     ${(() => {
       const rxList = (d.reactions || []).filter((r) => r.target_type === 'post' && r.target_id === p.id);
@@ -496,6 +503,7 @@ function renderCalTab() {
     </div>
 
     ${renderAiCoachHomeCard(d, d.me)}
+    ${renderSquadPulseCardHtml(d, ctx, userStats)}
 
     ${renderWaterCardHtml(wp.waterMl, wp.goals.daily_water || 2000, esc)}
     ${renderReadinessCardHtml(d.checkins, d.today)}
@@ -1047,9 +1055,15 @@ function renderProfileTab() {
             </div>
             <div class="code-box">
               <div><div class="t-muted t-xs">Mã mời nhóm</div><code>${esc(g.code)}</code></div>
-              <button class="btn-soft" style="padding:8px 12px;font-size:12px" data-copy-code="${esc(g.code)}">Sao chép</button>
+              <div style="display:flex;gap:6px">
+                <button class="btn-primary" style="padding:8px 11px;font-size:12px" data-qr-grp="${g.id}">🎟️ Thẻ QR</button>
+                <button class="btn-soft" style="padding:8px 10px;font-size:12px" data-copy-code="${esc(g.code)}">Copy</button>
+              </div>
             </div>
-            <button class="btn-danger btn-full" style="padding:9px;font-size:12.5px" data-leave-grp="${g.id}">Rời nhóm</button>
+            <div class="sf-grid-2" style="gap:8px">
+              <button class="btn-soft" style="padding:9px;font-size:12px" data-open-sqhub="${g.id}">👥 Bảng tin Nhóm</button>
+              <button class="btn-danger" style="padding:9px;font-size:12px" data-leave-grp="${g.id}">Rời nhóm</button>
+            </div>
           </div>`
         )
         .join('')}
@@ -1550,6 +1564,54 @@ function bindCalEvents() {
       }
     });
   });
+  $('#open-squad-setup')?.addEventListener('click', () => {
+    hapticLight();
+    S.tab = 'me';
+    S.sub = 'groups';
+    render();
+  });
+  $('#sq-open-hub')?.addEventListener('click', () => {
+    hapticLight();
+    openSquadHubModal(store.data, ctx, userStats);
+  });
+  $('#sq-invite-btn')?.addEventListener('click', () => {
+    hapticLight();
+    const pulse = computeSquadPulse(store.data, userStats);
+    if (pulse.activeGroup) openGroupInviteModal(pulse.activeGroup, { memberCount: pulse.members.length, totalKm: pulse.teamKm }, ctx);
+  });
+  document.querySelectorAll('[data-sq-mem]').forEach((btn) =>
+    btn.addEventListener('click', () => {
+      hapticLight();
+      const pulse = computeSquadPulse(store.data, userStats);
+      const mem = pulse.members.find((m) => String(m.u.id) === String(btn.dataset.sqMem));
+      if (!mem) return;
+      if (mem.u.id === store.data.me) {
+        openSquadHubModal(store.data, ctx, userStats);
+      } else if (!mem.doneToday) {
+        nudgeFriend(mem, pulse.activeGroup?.name, ctx);
+      } else {
+        openDuelModal(store.data, mem.u.id, ctx, userStats);
+      }
+    })
+  );
+  document.querySelectorAll('[data-clone-post-gym]').forEach((btn) =>
+    btn.addEventListener('click', async () => {
+      hapticMedium();
+      const p = store.data.posts.find((x) => String(x.id) === String(btn.dataset.clonePostGym));
+      if (!p?.workout_json) return;
+      try {
+        const exs = typeof p.workout_json === 'string' ? JSON.parse(p.workout_json) : p.workout_json;
+        if (!Array.isArray(exs) || !exs.length) return;
+        const ownerNm = getUser(p.user_id).name || 'Bạn bè';
+        const rName = (p.title ? p.title.slice(0, 32) : 'Giáo án') + ' (' + ownerNm + ')';
+        await store.saveRoutine(rName, exs);
+        hapticSuccess();
+        toast('📋 Đã lưu giáo án "' + rName + '" vào Lịch Gym của bạn!');
+      } catch (err) {
+        toast('Lỗi lưu giáo án: ' + (err.message || err));
+      }
+    })
+  );
   $('#btn-open-checkin')?.addEventListener('click', () => {
     hapticLight();
     const todayCk = (store.data.checkins || []).find((c) => c.date === store.data.today) || null;
@@ -1963,6 +2025,27 @@ function bindProfileEvents() {
         toast(val ? 'Đã chuyển sang không gian nhóm!' : 'Đã chuyển sang chế độ Cá nhân');
       })
     );
+    document.querySelectorAll('[data-qr-grp]').forEach((b) =>
+      b.addEventListener('click', () => {
+        hapticLight();
+        const grp = (store.data.groups || []).find((g) => String(g.id) === String(b.dataset.qrGrp));
+        if (grp) {
+          const pulse = computeSquadPulse(store.data, userStats);
+          openGroupInviteModal(grp, { memberCount: grp.member_count || pulse.members.length, totalKm: pulse.teamKm }, ctx);
+        }
+      })
+    );
+    document.querySelectorAll('[data-open-sqhub]').forEach((b) =>
+      b.addEventListener('click', async () => {
+        hapticLight();
+        const gid = +b.dataset.openSqhub;
+        if (store.data.activeGroupId !== gid) {
+          await store.switchGroup(gid);
+          render(true);
+        }
+        openSquadHubModal(store.data, ctx, userStats);
+      })
+    );
     document.querySelectorAll('[data-copy-code]').forEach((b) =>
       b.addEventListener('click', async () => {
         try {
@@ -2218,7 +2301,26 @@ async function bootstrap() {
     }).catch(() => {});
 
     CapApp.addListener('appUrlOpen', async ({ url }) => {
-      if (!url || !url.startsWith('sharefit://auth-callback')) return;
+      if (!url) return;
+      // 1-Tap Deep Link: sharefit://join/<CODE>
+      if (url.startsWith('sharefit://join/')) {
+        const code = url.slice('sharefit://join/'.length).split(/[?#]/)[0].trim().toUpperCase();
+        if (code && store.isLoggedIn()) {
+          if (confirm(`Tham gia nhóm ShareFit với mã mời "${code}"?`)) {
+            try {
+              const g = await store.joinGroup(code);
+              S.tab = 'cal';
+              S.sub = null;
+              render();
+              toast(`🎉 Đã tham gia nhóm "${g.name}"!`);
+            } catch (err) {
+              alert('Không tham gia được nhóm: ' + (err.message || err));
+            }
+          }
+        }
+        return;
+      }
+      if (!url.startsWith('sharefit://auth-callback')) return;
       try {
         await Browser.close();
       } catch (e) {}

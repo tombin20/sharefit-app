@@ -1,5 +1,5 @@
-// ShareFit v2.9.0 — Personal & Group GPS Heatmap + Territory Explorer ("Chinh phục lãnh thổ")
-// Strava Summit-grade glowing multi-route thermal heatmap + Wandrer/StatsHunters 250m Explorer Tiles & Max Square algorithm!
+// ShareFit v2.10.0 — Personal & Group GPS Heatmap + Multi-Friend Territory War ("Vua Lãnh Thổ Nhóm")
+// Strava Summit-grade glowing multi-route thermal heatmap + Wandrer/StatsHunters 250m Explorer Tiles & Max Square algorithm + Color-Coded Friend Routes!
 
 import { formatKm } from '../services/walkEngine.js';
 import { hapticLight } from '../services/haptics.js';
@@ -19,6 +19,7 @@ async function loadMapLibre() {
 
 const TILE_LAT = 0.00225; // ~250m North-South
 const TILE_LNG = 0.0024; // ~250m East-West at Vietnam latitudes
+const FRIEND_COLORS = ['#38bdf8', '#34d399', '#fbbf24', '#a78bfa', '#fb7185', '#2dd4bf', '#f97316'];
 
 function parseRoute(r) {
   if (Array.isArray(r)) return r;
@@ -30,9 +31,9 @@ function parseRoute(r) {
   }
 }
 
-// Compute unique 250m Explorer Tiles + largest contiguous N×N Max Square via DP!
-export function analyzeTerritory(walks) {
-  const tileMap = new Map(); // "gx,gy" -> visitCount
+// Compute unique 250m Explorer Tiles + largest contiguous N×N Max Square via DP + per-member color coding!
+export function analyzeTerritory(walks, userColorMap = {}) {
+  const tileMap = new Map(); // "gx,gy" -> { visits, lastColor }
   const validRoutes = [];
   let totalKm = 0;
 
@@ -40,7 +41,8 @@ export function analyzeTerritory(walks) {
     const pts = parseRoute(w.route);
     totalKm += Number(w.distance || 0);
     if (pts.length < 2) continue;
-    validRoutes.push({ walk: w, pts });
+    const color = userColorMap[w.user_id] || '#38bdf8';
+    validRoutes.push({ walk: w, pts, color });
     const seenInWalk = new Set();
     for (let i = 0; i < pts.length; i++) {
       const [lat, lng] = pts[i];
@@ -50,7 +52,10 @@ export function analyzeTerritory(walks) {
       const key = `${gx},${gy}`;
       if (!seenInWalk.has(key)) {
         seenInWalk.add(key);
-        tileMap.set(key, (tileMap.get(key) || 0) + 1);
+        const cur = tileMap.get(key) || { visits: 0, color };
+        cur.visits += 1;
+        cur.color = color;
+        tileMap.set(key, cur);
       }
     }
   }
@@ -58,7 +63,8 @@ export function analyzeTerritory(walks) {
   // Max Square DP over visited (gx, gy) grid
   const coords = [...tileMap.keys()].map((k) => {
     const [gx, gy] = k.split(',').map(Number);
-    return { gx, gy, key: k, visits: tileMap.get(k) };
+    const info = tileMap.get(k);
+    return { gx, gy, key: k, visits: info.visits, color: info.color };
   });
   coords.sort((a, b) => a.gy - b.gy || a.gx - b.gx);
   const dp = new Map();
@@ -89,7 +95,7 @@ export function analyzeTerritory(walks) {
     const gold = inMaxSquare(c.gx, c.gy);
     return {
       type: 'Feature',
-      properties: { visits: c.visits, gold: gold ? 1 : 0 },
+      properties: { visits: c.visits, gold: gold ? 1 : 0, color: gold ? '#fbbf24' : c.color },
       geometry: {
         type: 'Polygon',
         coordinates: [
@@ -107,7 +113,7 @@ export function analyzeTerritory(walks) {
 
   const routeFeatures = validRoutes.map((r) => ({
     type: 'Feature',
-    properties: { id: r.walk.id, km: Number(r.walk.distance || 0) },
+    properties: { id: r.walk.id, km: Number(r.walk.distance || 0), color: r.color },
     geometry: {
       type: 'LineString',
       coordinates: r.pts.map((p) => [p[1], p[0]]),
@@ -147,11 +153,35 @@ async function buildHeatmapDarkStyle() {
 export async function openHeatmapExplorer(data, ctx) {
   const allWalks = data.walks || [];
   const myWalks = allWalks.filter((w) => w.user_id === data.me);
+  const users = data.users || [];
   const hasGroupWalks = allWalks.length > myWalks.length;
 
-  let scope = 'me'; // 'me' | 'group'
+  // Assign distinct neon colors to every member (You = Sky Cyan #38bdf8)
+  const userColorMap = {};
+  userColorMap[data.me] = FRIEND_COLORS[0];
+  let ci = 1;
+  for (const u of users) {
+    if (u.id !== data.me) {
+      userColorMap[u.id] = FRIEND_COLORS[ci % FRIEND_COLORS.length];
+      ci++;
+    }
+  }
+
+  // Per-member territory leaderboard for "👑 Vua Lãnh Thổ Nhóm"
+  const memberRank = users
+    .map((u) => {
+      const st = analyzeTerritory(
+        allWalks.filter((w) => w.user_id === u.id),
+        userColorMap
+      );
+      return { u, color: userColorMap[u.id] || '#38bdf8', tiles: st.tileCount, km: st.totalKm };
+    })
+    .filter((m) => m.tiles > 0 || m.u.id === data.me)
+    .sort((a, b) => b.tiles - a.tiles || b.km - a.km);
+
+  let scope = 'me'; // 'me' | 'group' | specific uid
   let showTiles = true;
-  let curStats = analyzeTerritory(myWalks);
+  let curStats = analyzeTerritory(myWalks, userColorMap);
 
   const ov = document.createElement('div');
   ov.className = 'fly3d-ov';
@@ -180,6 +210,22 @@ export async function openHeatmapExplorer(data, ctx) {
         <button class="hm-tile-btn on" id="hm-toggle-tiles">🟩 Lưới 250m</button>
       </div>
 
+      ${
+        hasGroupWalks && memberRank.length > 1
+          ? `<div class="hm-legend" id="hm-legend" style="display:none">
+               ${memberRank
+                 .map(
+                   (m, idx) => `<button class="hm-mem-chip" data-hm-uid="${ctx.esc(m.u.id)}">
+                     <i style="background:${m.color}"></i>
+                     <span>${idx === 0 ? '👑 ' : ''}${ctx.esc(m.u.id === data.me ? 'Bạn' : m.u.name)}</span>
+                     <b>${m.tiles} ô</b>
+                   </button>`
+                 )
+                 .join('')}
+             </div>`
+          : ''
+      }
+
       <div class="fly3d-stats" id="hm-stats">
         <div><b>${curStats.tileCount}</b><small>Ô chinh phục</small></div>
         <div><b>${curStats.areaKm2}</b><small>km² khám phá</small></div>
@@ -190,7 +236,7 @@ export async function openHeatmapExplorer(data, ctx) {
       <div class="t-muted" style="font-size:11px;text-align:center;margin-top:8px">
         ${
           curStats.walkCount
-            ? 'Cung đường đi nhiều lần sẽ phát sáng rực rỡ hơn · Ô vàng là khối Max Square lớn nhất!'
+            ? 'Cung đường đi nhiều lần sẽ phát sáng rực rỡ hơn · Chế độ Cả nhóm phân màu từng bạn bè!'
             : 'Chưa có lộ trình GPS nào. Hãy đi bộ GPS để bắt đầu mở khoá lãnh thổ quanh bạn!'
         }
       </div>
@@ -232,11 +278,18 @@ export async function openHeatmapExplorer(data, ctx) {
     if (!map || !curStats.validRoutes.length) return;
     const bounds = new maplibregl.LngLatBounds();
     curStats.validRoutes.forEach((r) => r.pts.forEach((p) => bounds.extend([p[1], p[0]])));
-    map.fitBounds(bounds, { padding: { top: 86, bottom: 220, left: 36, right: 36 }, maxZoom: 16.5, duration: 600 });
+    map.fitBounds(bounds, { padding: { top: 86, bottom: 240, left: 36, right: 36 }, maxZoom: 16.5, duration: 600 });
   };
 
-  const refreshData = () => {
-    curStats = analyzeTerritory(scope === 'group' ? allWalks : myWalks);
+  const refreshData = (filterUid = null) => {
+    const srcWalks = filterUid
+      ? allWalks.filter((w) => w.user_id === filterUid)
+      : scope === 'group'
+        ? allWalks
+        : myWalks;
+    curStats = analyzeTerritory(srcWalks, userColorMap);
+    const leg = ov.querySelector('#hm-legend');
+    if (leg) leg.style.display = scope === 'group' ? '' : 'none';
     const stWrap = ov.querySelector('#hm-stats');
     if (stWrap) {
       stWrap.innerHTML = `
@@ -264,8 +317,8 @@ export async function openHeatmapExplorer(data, ctx) {
       type: 'fill',
       source: 'hm-tiles',
       paint: {
-        'fill-color': ['case', ['==', ['get', 'gold'], 1], '#fbbf24', '#34d399'],
-        'fill-opacity': ['case', ['==', ['get', 'gold'], 1], 0.22, ['min', 0.24, ['+', 0.08, ['*', ['get', 'visits'], 0.03]]]],
+        'fill-color': ['coalesce', ['get', 'color'], '#34d399'],
+        'fill-opacity': ['case', ['==', ['get', 'gold'], 1], 0.24, ['min', 0.26, ['+', 0.09, ['*', ['get', 'visits'], 0.03]]]],
       },
     });
     map.addLayer({
@@ -273,34 +326,34 @@ export async function openHeatmapExplorer(data, ctx) {
       type: 'line',
       source: 'hm-tiles',
       paint: {
-        'line-color': ['case', ['==', ['get', 'gold'], 1], '#fbbf24', '#34d399'],
-        'line-width': ['case', ['==', ['get', 'gold'], 1], 1.6, 0.8],
-        'line-opacity': 0.55,
+        'line-color': ['coalesce', ['get', 'color'], '#34d399'],
+        'line-width': ['case', ['==', ['get', 'gold'], 1], 1.7, 0.85],
+        'line-opacity': 0.58,
       },
     });
 
-    // Multi-pass additive-feel glowing thermal route heatmap!
+    // Multi-pass glowing thermal route heatmap (colored per friend in group mode!)
     map.addSource('hm-routes', { type: 'geojson', data: curStats.routeGeoJSON });
     map.addLayer({
       id: 'hm-glow-outer',
       type: 'line',
       source: 'hm-routes',
       layout: { 'line-join': 'round', 'line-cap': 'round' },
-      paint: { 'line-color': '#2563eb', 'line-width': 14, 'line-opacity': 0.16, 'line-blur': 6 },
+      paint: { 'line-color': ['coalesce', ['get', 'color'], '#2563eb'], 'line-width': 14, 'line-opacity': 0.2, 'line-blur': 6 },
     });
     map.addLayer({
       id: 'hm-glow-mid',
       type: 'line',
       source: 'hm-routes',
       layout: { 'line-join': 'round', 'line-cap': 'round' },
-      paint: { 'line-color': '#38bdf8', 'line-width': 5.5, 'line-opacity': 0.48 },
+      paint: { 'line-color': ['coalesce', ['get', 'color'], '#38bdf8'], 'line-width': 5.5, 'line-opacity': 0.62 },
     });
     map.addLayer({
       id: 'hm-glow-core',
       type: 'line',
       source: 'hm-routes',
       layout: { 'line-join': 'round', 'line-cap': 'round' },
-      paint: { 'line-color': '#e0f2fe', 'line-width': 2, 'line-opacity': 0.85 },
+      paint: { 'line-color': '#ffffff', 'line-width': 1.8, 'line-opacity': 0.78 },
     });
 
     fitAll();
@@ -322,12 +375,25 @@ export async function openHeatmapExplorer(data, ctx) {
     }
   };
 
+  let activeFriendFilter = null;
   ov.querySelectorAll('[data-hm-scope]').forEach((btn) =>
     btn.addEventListener('click', () => {
       hapticLight();
       scope = btn.dataset.hmScope;
+      activeFriendFilter = null;
       ov.querySelectorAll('[data-hm-scope]').forEach((b) => b.classList.toggle('on', b === btn));
-      refreshData();
+      ov.querySelectorAll('[data-hm-uid]').forEach((b) => b.classList.remove('on'));
+      refreshData(null);
+    })
+  );
+
+  ov.querySelectorAll('[data-hm-uid]').forEach((btn) =>
+    btn.addEventListener('click', () => {
+      hapticLight();
+      const uid = btn.dataset.hmUid;
+      activeFriendFilter = activeFriendFilter === uid ? null : uid;
+      ov.querySelectorAll('[data-hm-uid]').forEach((b) => b.classList.toggle('on', b.dataset.hmUid === activeFriendFilter));
+      refreshData(activeFriendFilter);
     })
   );
 }

@@ -87,7 +87,7 @@ jobs:
           REPO: ${{ github.repository }}
           INPUT_NOTES: ${{ github.event.inputs.release_notes }}
         run: |
-          DEFAULT_NOTES="ShareFit v2.9.0 FLAGSHIP PRO: (1) 🎬 3D Flyover Relive (nhà 3D, camera bám theo lộ trình, tô màu tốc độ + ghi video 3D .webm 30fps!), (2) 🗺️ Bản đồ nhiệt GPS & Chinh phục lãnh thổ (lưới ô 250m + thuật toán Max Square + chế độ Cả nhóm), (3) 👻 Đấu Bóng Ma Kỷ Lục trực tiếp trên bản đồ đi bộ (+/- mét realtime), (4) 🧠 AI Fitness Coach chuẩn khoa học thể thao (CTL/ATL/TSB + dự báo ngày chạm cân nặng mục tiêu + hỏi đáp AI), (5) ⚔️ Hạng Power RPG + Biểu đồ Radar Neon + So kèo 1v1 cùng bạn bè!"
+          DEFAULT_NOTES="ShareFit v2.10.0 SOCIAL SQUAD EDITION: (1) 🎟️ Thẻ mời nhóm VIP kèm Mã QR quét trực tiếp + Link mở nhanh sharefit://join/CODE, (2) 👥 Nhịp sống Nhóm (xem ai đã tập hôm nay + 👋 Hối bạn tập + Bảng tin chung gộp ảnh & GPS của cả nhóm), (3) 🏆 Ảnh Poster Bảng Vàng Nhóm Tuần Này (Top 3 + Danh hiệu Vua Đường Phố, Quái Vật Gym, Chiến Thần Chuỗi), (4) 👑 Bản đồ Lãnh thổ Nhóm phân màu từng bạn bè, (5) 📋 1-chạm lưu giáo án Gym của bạn bè & chia sẻ mã giáo án, (6) 📲 Chia sẻ trực tiếp ảnh PNG lên Zalo/Messenger/IG!"
           export NOTES="${INPUT_NOTES:-$DEFAULT_NOTES}"
           APK_SRC=$(find app/android/app/build/outputs/apk/release -name "*.apk" | head -n 1)
           APK_NAME="ShareFit-v${VER}.apk"

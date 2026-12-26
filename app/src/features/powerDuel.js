@@ -3,6 +3,7 @@
 
 import { formatKm } from '../services/walkEngine.js';
 import { hapticLight, hapticSuccess } from '../services/haptics.js';
+import { shareCanvasImage } from './socialShare.js';
 
 const TIERS = [
   { min: 850, name: 'Huyền Thoại', icon: '👑', color: '#fbbf24', bg: 'rgba(251,191,36,0.16)' },
@@ -298,14 +299,7 @@ function exportDuelCardPng(uA, pA, uB, pB, ctx) {
   g.textAlign = 'center';
   g.fillText('ShareFit · Theo dõi tập luyện & GPS cùng bạn bè', W / 2, H - 36);
 
-  const a = document.createElement('a');
-  a.href = cv.toDataURL('image/png');
-  a.download = `sharefit-duel-1v1.png`;
-  document.body.appendChild(a);
-  a.click();
-  a.remove();
-  hapticSuccess();
-  ctx.toast('⚔️ Đã lưu ảnh So kèo 1v1!');
+  shareCanvasImage(cv, `sharefit-duel-1v1.png`, `So kèo 1v1 ShareFit`, `⚔️ So kèo 1v1 giữa ${uA.name} (${pA.power} PWR) vs ${uB.name} (${pB.power} PWR) trên ShareFit!`, ctx.toast);
 }
 
 export function openDuelModal(data, targetUid, ctx, statsFn) {

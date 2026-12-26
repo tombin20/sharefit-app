@@ -2049,3 +2049,177 @@ nav.bnav button.add {
 .duel-row b:last-child { text-align: right; }
 .duel-row .win-a { color: #38bdf8; }
 .duel-row .win-b { color: #fbbf24; }
+
+/* ===== v2.10.0 SOCIAL SQUAD EDITION ===== */
+.squad-cta-card {
+  margin: 10px 0;
+  padding: 13px 14px;
+  border-radius: 18px;
+  background: linear-gradient(135deg, rgba(16, 26, 44, 0.92), rgba(15, 29, 52, 0.88));
+  border: 1px dashed rgba(56, 189, 248, 0.42);
+  cursor: pointer;
+}
+.squad-card {
+  margin: 10px 0;
+  padding: 13px 14px;
+  border-radius: 18px;
+  background: linear-gradient(145deg, #101828, #0e1e38);
+  border: 1px solid rgba(56, 189, 248, 0.28);
+}
+.squad-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+.squad-pill {
+  font-size: 11px;
+  font-weight: 900;
+  color: #7dd3fc;
+  letter-spacing: 0.02em;
+}
+.squad-sub {
+  font-size: 12px;
+  color: #cbd5e1;
+  margin-top: 3px;
+}
+.squad-sub b { color: #ffffff; }
+.squad-avatars {
+  display: flex;
+  gap: 10px;
+  overflow-x: auto;
+  scrollbar-width: none;
+  padding-bottom: 2px;
+}
+.squad-avatars::-webkit-scrollbar { display: none; }
+.sq-mem {
+  flex: 0 0 auto;
+  width: 68px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 3px;
+  padding: 7px 4px;
+  border-radius: 14px;
+  background: rgba(255, 255, 255, 0.035);
+  border: 1px solid rgba(148, 163, 184, 0.16);
+  color: #e2e8f0;
+}
+.sq-mem.done {
+  border-color: rgba(52, 211, 153, 0.48);
+  background: rgba(52, 211, 153, 0.08);
+}
+.sq-mem.idle {
+  border-color: rgba(251, 191, 36, 0.34);
+}
+.sq-av-wrap { position: relative; }
+.sq-dot {
+  position: absolute;
+  right: -3px;
+  bottom: -2px;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: #0d1524;
+  border: 1.5px solid #34d399;
+  color: #34d399;
+  font-size: 10px;
+  font-weight: 900;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.sq-mem.idle .sq-dot {
+  border-color: #fbbf24;
+  color: #fbbf24;
+}
+.sq-nm {
+  font-size: 11px;
+  font-weight: 800;
+  max-width: 60px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.sq-mem small {
+  font-size: 9.5px;
+  color: #94a3b8;
+  font-weight: 700;
+  white-space: nowrap;
+}
+.sq-mem.done small { color: #6ee7b7; }
+.sq-mem.idle small { color: #fcd34d; }
+
+/* Squad Hub Modal */
+.squad-banner-hero {
+  background: linear-gradient(145deg, #101b30, #0d2244);
+  border: 1px solid rgba(56, 189, 248, 0.34);
+  border-radius: 20px;
+  padding: 15px;
+}
+.squad-awards-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 14px;
+  margin-top: 10px;
+  padding-top: 9px;
+  border-top: 1px solid rgba(255, 255, 255, 0.1);
+  font-size: 11.5px;
+  color: #cbd5e1;
+}
+.squad-awards-row b { color: #fbbf24; }
+.sq-feed-card { margin-bottom: 10px; padding: 13px; }
+.sq-walk-stats {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 6px;
+  text-align: center;
+  padding: 8px 4px;
+  border-radius: 12px;
+  background: #0c1422;
+  border: 1px solid var(--line);
+}
+.sq-walk-stats b { display: block; font-size: 13.5px; font-weight: 900; color: #38bdf8; }
+.sq-walk-stats small { display: block; font-size: 9.5px; color: var(--muted); }
+.sq-gym-box {
+  padding: 9px 10px;
+  border-radius: 12px;
+  background: rgba(56, 189, 248, 0.08);
+  border: 1px solid rgba(56, 189, 248, 0.24);
+  margin-bottom: 6px;
+}
+
+/* Heatmap Multi-Friend Legend */
+.hm-legend {
+  display: flex;
+  gap: 6px;
+  overflow-x: auto;
+  scrollbar-width: none;
+  margin-bottom: 8px;
+}
+.hm-legend::-webkit-scrollbar { display: none; }
+.hm-mem-chip {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 5px 9px;
+  border-radius: 999px;
+  background: #0e1726;
+  border: 1px solid var(--line-strong);
+  color: #e2e8f0;
+  font-size: 11px;
+  font-weight: 700;
+}
+.hm-mem-chip i {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  display: inline-block;
+}
+.hm-mem-chip b { color: #94a3b8; font-weight: 800; }
+.hm-mem-chip.on {
+  border-color: var(--blue);
+  background: rgba(56, 189, 248, 0.16);
+}
