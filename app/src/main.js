@@ -110,14 +110,16 @@ const S = {
   walkQuery: '',
   albumQuery: '',
   bodyHistRange: 7,
-  oledMode: localStorage.getItem('sf_oled') === '1',
+  themeMode: localStorage.getItem('sf_theme') || (localStorage.getItem('sf_oled') === '1' ? 'oled' : 'dark'),
   loading: false,
 };
 
 function applyThemeMode() {
-  document.documentElement.dataset.theme = S.oledMode ? 'oled' : 'dark';
+  document.documentElement.dataset.theme = S.themeMode;
   if (Capacitor.isNativePlatform()) {
-    StatusBar.setBackgroundColor({ color: S.oledMode ? '#000000' : '#080c14' }).catch(() => {});
+    const bg = S.themeMode === 'light' ? '#ffffff' : S.themeMode === 'oled' ? '#000000' : '#18191a';
+    StatusBar.setBackgroundColor({ color: bg }).catch(() => {});
+    StatusBar.setStyle({ style: S.themeMode === 'light' ? Style.Light : Style.Dark }).catch(() => {});
   }
 }
 applyThemeMode();
@@ -275,7 +277,6 @@ function topBarHtml() {
       <img src="./icon-192.png" alt="ShareFit">
       <div class="brand-txt">
         <b>ShareFit</b>
-        <small>v${esc(S.installedVersion)} · Drive ${hasValidDriveToken() ? '✓' : '↻'}</small>
       </div>
     </div>
     <div class="top-actions">
@@ -473,54 +474,61 @@ function renderCalTab() {
   const myBadges = computeBadges(d, d.me, myStat);
   const unlockedCount = myBadges.filter((b) => b.unlocked).length;
 
+  const meU = getUser(d.me);
   return `
     ${topBarHtml()}
-    <div class="hero-card">
-      <div class="hero-top">
-        <div>
-          <span class="hero-pill">Hoạt động của bạn</span>
-          <div style="font-size:21px;font-weight:900;margin-top:8px">Xin chào, ${esc(getUser(d.me).name)}</div>
-        </div>
-        <div class="hero-badge-score">
-          <b>🔥 ${myStat.cur}</b>
-          <small>Chuỗi ngày</small>
-        </div>
+
+    <div class="fb-composer">
+      <div class="fb-comp-top">
+        ${avatarHtml(meU, 38)}
+        <button class="fb-comp-input" id="fb-comp-open">Hôm nay bạn tập gì, ${esc((meU.name || 'bạn').split(' ')[0])}?</button>
       </div>
-      <div class="sf-row" id="hero-rings-tap" style="margin-top:14px;cursor:pointer;gap:14px">
-        ${renderTripleRingsSvg(daysPct, kmPct, waterPct, 88)}
-        <div class="ring-legend sf-flex">
-          <div><i class="ring-dot" style="background:#38bdf8"></i><span class="sf-flex" style="color:#dbeafe">Tập tuần này</span><b>${wp.days}/${wp.goals.weekly_days || 5} buổi</b></div>
-          <div><i class="ring-dot" style="background:#34d399"></i><span class="sf-flex" style="color:#d1fae5">Đi bộ tuần này</span><b>${wp.km.toFixed(1)}/${wp.goals.weekly_km || 15} km</b></div>
-          <div><i class="ring-dot" style="background:#a78bfa"></i><span class="sf-flex" style="color:#ede9fe">Nước hôm nay</span><b>${(wp.waterMl / 1000).toFixed(2)}/${((wp.goals.daily_water || 2000) / 1000).toFixed(1)} L</b></div>
-        </div>
-      </div>
-      <div class="hero-metrics">
-        <div><small>Tổng ngày tập</small><b>${myStat.days}</b></div>
-        <div><small>Chuỗi kỷ lục</small><b>${myStat.best}</b></div>
-        <div><small>Đi bộ GPS</small><b>${myStat.walkKm.toFixed(1)} km</b></div>
+      <div class="fb-comp-actions">
+        <button class="fb-comp-btn" id="fb-act-photo">
+          ${ic('<rect x="3" y="3" width="18" height="18" rx="3"/><circle cx="8.5" cy="8.5" r="1.5"/><path d="M21 15l-5-5L5 21"/>', 17)}
+          <span>Ảnh tập</span>
+        </button>
+        <button class="fb-comp-btn" id="fb-act-walk">
+          ${ic(IC.walk, 17)}
+          <span>Đi bộ GPS</span>
+        </button>
+        <button class="fb-comp-btn" id="q-routines">
+          ${ic('<path d="M9 5H7a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2h-2"/><rect x="9" y="3" width="6" height="4" rx="1"/>', 17)}
+          <span>Lịch Gym</span>
+        </button>
       </div>
     </div>
 
-    <div class="quick-strip">
-      <button class="quick-btn" id="q-routines"><span>📋</span>Lịch Gym</button>
-      <button class="quick-btn" id="q-timer"><span>⏱️</span>Nghỉ Gym</button>
-      <button class="quick-btn" id="q-goals"><span>🎯</span>Mục tiêu</button>
-      <button class="quick-btn" id="q-badges"><span>🏆</span>${unlockedCount}/${myBadges.length}</button>
-    </div>
-
-    ${renderAiCoachHomeCard(d, d.me)}
+    ${storiesHtml}
     ${renderSquadPulseCardHtml(d, ctx, userStats)}
 
-    ${renderWaterCardHtml(wp.waterMl, wp.goals.daily_water || 2000, esc)}
-    ${renderReadinessCardHtml(d.checkins, d.today)}
+    <div class="fb-summary-card">
+      <div class="fb-sum-row" id="hero-rings-tap" style="cursor:pointer">
+        <div>
+          <b style="font-size:14.5px">Tiến độ tuần này</b>
+          <div class="t-muted t-xs">Chuỗi ${myStat.cur} ngày · Kỷ lục ${myStat.best} ngày</div>
+        </div>
+        <span style="color:var(--blue);font-weight:700;font-size:12.5px">Mục tiêu ›</span>
+      </div>
+      <div class="fb-sum-metrics">
+        <div><b>${wp.days}/${wp.goals.weekly_days || 5}</b><small>Buổi tuần này</small></div>
+        <div><b>${wp.km.toFixed(1)} km</b><small>Đi bộ GPS</small></div>
+        <div><b>${(wp.waterMl / 1000).toFixed(2)} L</b><small>Nước hôm nay</small></div>
+      </div>
+      <div class="fb-tool-pills">
+        <button id="open-ai-coach">Gợi ý hôm nay</button>
+        <button id="q-timer">Nghỉ Gym</button>
+        <button id="q-goals">Mục tiêu</button>
+        <button id="q-badges">Huy hiệu (${unlockedCount}/${myBadges.length})</button>
+      </div>
+    </div>
 
     ${
       d.hidden_new_items > 0
-        ? `<div class="sf-card" style="background:var(--surface-tint);border-color:rgba(56,189,248,0.35);padding:12px 14px;font-size:13px">✨ Có ${d.hidden_new_items} nội dung từ tính năng mới chưa hiển thị trên bản này. <a href="#" id="inline-upd-link" style="color:var(--blue);font-weight:800">Cập nhật ngay</a></div>`
+        ? `<div class="sf-card" style="padding:12px 14px;font-size:13px">Có ${d.hidden_new_items} nội dung từ phiên bản mới chưa hiển thị. <a href="#" id="inline-upd-link" style="color:var(--blue);font-weight:700">Cập nhật ngay</a></div>`
         : ''
     }
 
-    ${storiesHtml}
     ${whoHtml}
 
     <div class="cal-box">
@@ -551,26 +559,25 @@ function renderCalTab() {
       })()}
     </div>
 
-    <div style="display:flex;align-items:center;justify-content:space-between;margin:18px 0 8px">
+    <div style="display:flex;align-items:center;justify-content:space-between;margin:16px 0 8px">
       <h3 style="margin:0">Ngày ${S.sel.split('-').reverse().join('/')}</h3>
       <span class="t-muted t-xs">${selWalks.length ? selWalks.length + ' buổi đi bộ · ' : ''}${selPosts.length} bài đăng</span>
     </div>
 
-    ${canMk ? `<button class="btn-primary btn-full" style="margin-bottom:10px" id="btn-mkup">⏪ Đăng bù ngày này để giữ chuỗi</button>` : ''}
+    ${canMk ? `<button class="btn-primary btn-full" style="margin-bottom:10px" id="btn-mkup">Đăng bù ngày này để giữ chuỗi</button>` : ''}
     ${selWalks.map(renderWalkMiniCard).join('')}
     ${selPosts.map(renderPostCard).join('')}
     ${
       !selWalks.length && !selPosts.length
-        ? `<div class="sf-card" style="text-align:center;padding:22px 16px">
+        ? `<div class="sf-card" style="text-align:center;padding:20px 16px">
             <div class="t-muted t-sm">Chưa có bài tập hay buổi đi bộ nào trong ngày này.</div>
-            <div class="sf-grid-2" style="margin-top:14px">
-              <button class="btn-primary" id="empty-go-add">+ Đăng ảnh tập</button>
-              <button class="btn-soft" id="empty-go-walk">🗺️ Đi bộ GPS</button>
+            <div class="sf-grid-2" style="margin-top:12px">
+              <button class="btn-primary" id="empty-go-add">Đăng ảnh tập</button>
+              <button class="btn-soft" id="empty-go-walk">Đi bộ GPS</button>
             </div>
           </div>`
         : ''
     }
-    ${renderWeeklyComparisonHtml(d, d.me)}
   `;
 }
 
@@ -674,6 +681,14 @@ function renderBodyTab() {
     </div>
 
     ${renderTdeeCardHtml(l0, me, d.goals, S.macroMode)}
+
+    ${(() => {
+      const wp = computeWeeklyProgress(d, d.me);
+      return renderWaterCardHtml(wp.waterMl, wp.goals.daily_water || 2000, esc);
+    })()}
+    ${renderReadinessCardHtml(d.checkins, d.today)}
+    ${renderAiCoachHomeCard(d, d.me)}
+    ${renderWeeklyComparisonHtml(d, d.me)}
 
     ${renderMeasurementsCardHtml(d.measurements, l0, me, esc)}
 
@@ -1218,9 +1233,9 @@ function renderProfileTab() {
     </div>
 
     <div class="sf-link-row" id="btn-toggle-oled">
-      <div class="sf-ico sky">🌙</div>
-      <div class="sf-row-mid"><b>Chế độ nền đen OLED</b><span>Tiết kiệm pin tối đa trên màn AMOLED Android</span></div>
-      <div class="sf-row-end">${S.oledMode ? 'Đang bật ✓' : 'Đang tắt'}</div>
+      <div class="sf-ico sky">🎨</div>
+      <div class="sf-row-mid"><b>Giao diện ứng dụng</b><span>Chuyển đổi giữa Tối (Facebook), Sáng và Đen OLED</span></div>
+      <div class="sf-row-end">${S.themeMode === 'light' ? 'Sáng ☀️' : S.themeMode === 'oled' ? 'OLED 🖤' : 'Tối 🌙'}</div>
     </div>
 
     <div class="sf-card">
@@ -1358,17 +1373,17 @@ function openEditPostModal(id) {
   drawImgs();
 }
 
-/* ===== BOTTOM NAV ===== */
+/* ===== BOTTOM NAV (Clean Flat Facebook-Style 5-Tab Bar) ===== */
 function bottomNavHtml() {
   const items = [
-    { id: 'cal', label: 'Lịch', icon: IC.cal },
+    { id: 'cal', label: 'Bảng tin', icon: IC.cal },
     { id: 'walk', label: 'Đi bộ', icon: IC.walk },
-    { id: 'add', label: '', icon: IC.add, cls: 'add' },
-    { id: 'body', label: 'Cơ thể', icon: IC.body },
+    { id: 'add', label: 'Đăng bài', icon: IC.add },
+    { id: 'body', label: 'Sức khoẻ', icon: IC.body },
     { id: 'rank', label: 'Xếp hạng', icon: IC.rank },
   ];
   return `<nav class="bnav">${items
-    .map((t) => `<button class="${t.cls || ''}${S.tab === t.id && !t.cls ? ' on' : ''}" data-nav="${t.id}">${ic(t.icon, t.cls ? 24 : 20)}${t.label ? `<span>${t.label}</span>` : ''}</button>`)
+    .map((t) => `<button class="${S.tab === t.id ? 'on' : ''}" data-nav="${t.id}">${ic(t.icon, 21)}<span>${t.label}</span></button>`)
     .join('')}</nav>`;
 }
 
@@ -1580,6 +1595,21 @@ function bindCalEvents() {
   $('#inline-upd-link')?.addEventListener('click', (e) => {
     e.preventDefault();
     if (S.pendingUpdate) openUpdateModal(S.pendingUpdate);
+  });
+  $('#fb-comp-open')?.addEventListener('click', () => {
+    hapticLight();
+    S.tab = 'add';
+    render();
+  });
+  $('#fb-act-photo')?.addEventListener('click', () => {
+    hapticLight();
+    S.tab = 'add';
+    render();
+  });
+  $('#fb-act-walk')?.addEventListener('click', () => {
+    hapticLight();
+    S.tab = 'walk';
+    render();
   });
   $('#hero-rings-tap')?.addEventListener('click', () => {
     hapticLight();
@@ -1926,6 +1956,56 @@ function bindBodyEvents() {
       }
     });
   });
+  $('#open-ai-coach')?.addEventListener('click', () => {
+    hapticLight();
+    openAiCoachModal(store.data, store.data.me, userStats(store.data.me), ctx, (cta) => {
+      if (cta === 'walk') {
+        S.tab = 'walk';
+        render();
+      } else if (cta === 'recovery') openRecoveryModal(ctx);
+    });
+  });
+  $('#btn-open-checkin')?.addEventListener('click', () => {
+    hapticLight();
+    const todayCk = (store.data.checkins || []).find((c) => c.date === store.data.today) || null;
+    openCheckinModal(
+      todayCk,
+      async (payload) => {
+        await store.saveCheckin(payload);
+        hapticSuccess();
+        render(true);
+        toast('Đã lưu check-in thể trạng hôm nay!');
+      },
+      ctx
+    );
+  });
+  const adjustBodyWater = async (delta) => {
+    hapticLight();
+    const wp = computeWeeklyProgress(store.data, store.data.me);
+    const next = Math.max(0, wp.waterMl + delta);
+    try {
+      await store.setWater(next);
+      render(true);
+      if (next >= (wp.goals.daily_water || 2000) && wp.waterMl < (wp.goals.daily_water || 2000)) {
+        launchNeonConfetti(1800);
+        toast('Tuyệt vời! Bạn đã uống đủ nước hôm nay!');
+      }
+    } catch (err) {
+      toast(err.message || 'Lỗi lưu lượng nước');
+    }
+  };
+  document.querySelectorAll('[data-water-add]').forEach((b) =>
+    b.addEventListener('click', () => adjustBodyWater(+b.dataset.waterAdd || 250))
+  );
+  $('#btn-water-custom')?.addEventListener('click', () => {
+    hapticLight();
+    openCustomWaterModal(
+      (ml) => adjustBodyWater(ml),
+      () => render(true),
+      ctx
+    );
+  });
+  $('#btn-water-minus')?.addEventListener('click', () => adjustBodyWater(-250));
   document.querySelectorAll('[data-bhr]').forEach((b) =>
     b.addEventListener('click', () => {
       hapticLight();
@@ -2172,11 +2252,11 @@ function bindProfileEvents() {
   });
   $('#btn-toggle-oled')?.addEventListener('click', () => {
     hapticLight();
-    S.oledMode = !S.oledMode;
-    localStorage.setItem('sf_oled', S.oledMode ? '1' : '0');
+    S.themeMode = S.themeMode === 'dark' ? 'light' : S.themeMode === 'light' ? 'oled' : 'dark';
+    localStorage.setItem('sf_theme', S.themeMode);
     applyThemeMode();
     render(true);
-    toast(S.oledMode ? 'Đã bật nền đen thuần OLED 🌙' : 'Đã về nền Đen Xám Neon');
+    toast(S.themeMode === 'light' ? 'Đã bật giao diện Sáng kiểu Facebook' : S.themeMode === 'oled' ? 'Đã bật nền đen thuần OLED' : 'Đã bật giao diện Tối Facebook');
   });
   $('#btn-share-pr-poster')?.addEventListener('click', () => {
     sharePrTrophyPoster(getUser(store.data.me), store.data, store.data.me, userStats(store.data.me), ctx);

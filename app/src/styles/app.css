@@ -1,46 +1,64 @@
-/* ShareFit v2.2 — Dark Charcoal & Neon Blue Edition (Zero CSS collisions) */
+/* ShareFit v3.0.0 — Clean Flat Social UI (Facebook Mobile Dark / Light / OLED) */
 :root {
-  --bg: #080c14;
-  --surface: #111826;
-  --surface-soft: #172033;
-  --surface-tint: rgba(56, 189, 248, 0.12);
-  --line: rgba(148, 163, 184, 0.14);
-  --line-strong: rgba(148, 163, 184, 0.24);
-  --ink: #f1f5f9;
-  --ink-2: #cbd5e1;
-  --muted: #8b9bb4;
+  --bg: #18191a;
+  --surface: #242526;
+  --surface-soft: #3a3b3c;
+  --surface-tint: rgba(8, 102, 255, 0.14);
+  --line: #3e4042;
+  --line-strong: #4e4f50;
+  --ink: #e4e6eb;
+  --ink-2: #d0d3d9;
+  --muted: #b0b3b8;
 
-  --blue: #38bdf8;
-  --blue-bright: #4da3ff;
-  --blue-deep: #2563eb;
-  --cyan: #22d3ee;
-  --green: #34d399;
-  --amber: #fbbf24;
-  --rose: #fb7185;
-  --pink: #e040fb;
+  --blue: #2d88ff;
+  --blue-bright: #4599ff;
+  --blue-deep: #0866ff;
+  --cyan: #2d88ff;
+  --green: #31a24c;
+  --amber: #f7b928;
+  --rose: #f3425f;
+  --pink: #a78bfa;
 
-  --grad-hero: linear-gradient(135deg, #0ea5e9 0%, #2563eb 60%, #1d4ed8 100%);
-  --grad-btn: linear-gradient(135deg, #38bdf8 0%, #2563eb 100%);
-  --shadow-sm: 0 4px 16px rgba(0, 0, 0, 0.32);
-  --shadow-md: 0 12px 32px rgba(0, 0, 0, 0.45);
-  --shadow-blue: 0 8px 26px rgba(56, 189, 248, 0.32);
+  --grad-hero: #242526;
+  --grad-btn: #0866ff;
+  --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.25);
+  --shadow-md: 0 4px 14px rgba(0, 0, 0, 0.35);
+  --shadow-blue: none;
 
-  --r-xl: 22px;
-  --r-lg: 18px;
-  --r-md: 14px;
+  --r-xl: 14px;
+  --r-lg: 12px;
+  --r-md: 10px;
   --safe-top: env(safe-area-inset-top, 0px);
   --safe-bot: env(safe-area-inset-bottom, 0px);
 }
 
-/* OLED Pure Black Mode (Battery saver for AMOLED Android screens) */
+/* Classic Facebook Light Mode */
+:root[data-theme='light'] {
+  --bg: #f0f2f5;
+  --surface: #ffffff;
+  --surface-soft: #e4e6eb;
+  --surface-tint: #e7f3ff;
+  --line: #dadde1;
+  --line-strong: #ccd0d5;
+  --ink: #050505;
+  --ink-2: #1c1e21;
+  --muted: #65676b;
+  --blue: #0866ff;
+  --blue-bright: #0866ff;
+  --blue-deep: #0866ff;
+  --grad-hero: #ffffff;
+  --grad-btn: #0866ff;
+  --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.1);
+  --shadow-md: 0 4px 12px rgba(0, 0, 0, 0.12);
+}
+
+/* OLED Pure Black Mode */
 :root[data-theme='oled'] {
   --bg: #000000;
-  --surface: #0a0e17;
-  --surface-soft: #111827;
-  --line: rgba(148, 163, 184, 0.16);
-}
-:root[data-theme='oled'] body {
-  background: #000000;
+  --surface: #121212;
+  --surface-soft: #262626;
+  --line: #2a2a2a;
+  --line-strong: #3a3a3a;
 }
 
 * {
@@ -62,10 +80,8 @@ html, body {
 
 body {
   min-height: 100vh;
-  background:
-    radial-gradient(640px 340px at 50% -110px, rgba(56, 189, 248, 0.16), transparent 72%),
-    var(--bg);
-  padding-bottom: calc(104px + var(--safe-bot));
+  background: var(--bg);
+  padding-bottom: calc(74px + var(--safe-bot));
 }
 
 body.walk-mode {
@@ -2356,12 +2372,343 @@ nav.bnav button.add {
   align-items: center;
   gap: 9px;
   padding: 9px 11px;
-  border-radius: 12px;
-  background: #0c1422;
-  border: 1px solid rgba(56, 189, 248, 0.25);
+  border-radius: 10px;
+  background: var(--surface-soft);
+  border: 1px solid var(--line);
   margin-bottom: 10px;
   font-size: 12px;
-  font-weight: 700;
-  color: #cbd5e1;
+  font-weight: 600;
+  color: var(--ink);
   cursor: pointer;
 }
+
+/* ===== v3.0.0 CLEAN FLAT SOCIAL OVERRIDES (FACEBOOK MOBILE STYLE) ===== */
+button.btn-primary {
+  background: #0866ff;
+  border: 0;
+  color: #ffffff;
+  font-weight: 700;
+  box-shadow: none;
+}
+button.btn-soft {
+  background: var(--surface-soft);
+  border: 1px solid var(--line);
+  color: var(--ink);
+}
+button.btn-danger {
+  background: rgba(243, 66, 95, 0.12);
+  border: 1px solid rgba(243, 66, 95, 0.25);
+  color: var(--rose);
+}
+input, select, textarea {
+  background: var(--bg);
+  border: 1px solid var(--line);
+  color: var(--ink);
+}
+input:focus, select:focus, textarea:focus {
+  border-color: #0866ff;
+  box-shadow: none;
+}
+
+/* Clean Top Bar */
+.topbar {
+  padding: 8px 0 10px;
+  border-bottom: 1px solid var(--line);
+  margin-bottom: 10px;
+}
+.brand-txt b {
+  font-size: 20px;
+  font-weight: 800;
+  letter-spacing: -0.03em;
+  color: var(--blue);
+}
+.bell-btn {
+  width: 34px;
+  height: 34px;
+  border-radius: 50%;
+  background: var(--surface-soft);
+  border: 0;
+  color: var(--ink);
+}
+.grp-pill {
+  background: var(--surface-soft);
+  border: 0;
+  color: var(--ink);
+  font-weight: 700;
+  max-width: 108px;
+}
+
+/* Facebook-Style Quick Composer Card */
+.fb-composer {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--r-xl);
+  padding: 12px 14px 10px;
+  margin: 0 0 10px;
+  box-shadow: var(--shadow-sm);
+}
+.fb-comp-top {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.fb-comp-input {
+  flex: 1;
+  text-align: left;
+  padding: 10px 14px;
+  border-radius: 999px;
+  background: var(--bg);
+  border: 1px solid var(--line);
+  color: var(--muted);
+  font-size: 13.5px;
+  font-weight: 500;
+}
+.fb-comp-actions {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 4px;
+  margin-top: 10px;
+  padding-top: 8px;
+  border-top: 1px solid var(--line);
+}
+.fb-comp-btn {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 7px 4px;
+  border: 0;
+  background: transparent;
+  color: var(--ink-2);
+  font-size: 12px;
+  font-weight: 700;
+  border-radius: 8px;
+}
+.fb-comp-btn:active { background: var(--surface-soft); }
+
+/* Clean Flat Compact Activity Strip */
+.fb-summary-card {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--r-xl);
+  padding: 12px 14px;
+  margin: 10px 0;
+  box-shadow: var(--shadow-sm);
+}
+.fb-sum-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.fb-sum-metrics {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 8px;
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px solid var(--line);
+  text-align: center;
+}
+.fb-sum-metrics b { display: block; font-size: 16px; font-weight: 800; color: var(--ink); }
+.fb-sum-metrics small { display: block; font-size: 11px; color: var(--muted); }
+.fb-tool-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px solid var(--line);
+}
+.fb-tool-pills button {
+  flex: 0 0 auto;
+  padding: 6px 10px;
+  font-size: 11.5px;
+  font-weight: 700;
+  border-radius: 999px;
+  background: var(--surface-soft);
+  border: 0;
+  color: var(--ink);
+}
+
+/* De-neonify cards & headers */
+.hero-card,
+.prog-hero,
+.ai-home-card,
+.squad-card,
+.squad-cta-card,
+.squad-banner-hero,
+.pwr-hero,
+.trophy-card {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  box-shadow: var(--shadow-sm);
+  color: var(--ink);
+}
+.hero-card::after { display: none; }
+.hero-card *,
+.prog-hero * { color: inherit; }
+.hero-pill,
+.ai-pill {
+  background: var(--surface-tint);
+  border: 0;
+  color: var(--blue);
+}
+.hero-badge-score,
+.prog-stat-card,
+.ai-status-box,
+.ai-kpi,
+.ai-answer,
+.duel-head,
+.duel-row,
+.sq-walk-stats,
+.trophy-item,
+.spot-row,
+.spot-inp-wrap,
+.water-custom-btn,
+.water-chip,
+.tabs,
+.hm-seg,
+.hm-mem-chip {
+  background: var(--bg);
+  border: 1px solid var(--line);
+  color: var(--ink);
+}
+.prog-hero .tabs { background: var(--bg); border: 1px solid var(--line); }
+.prog-hero .tabs button.on,
+.tabs button.on,
+.hm-seg button.on {
+  background: #0866ff;
+  color: #ffffff;
+  box-shadow: none;
+}
+.coach-banner,
+.ghost-pill-btn {
+  background: var(--surface-soft);
+  border: 1px solid var(--line);
+  color: var(--ink);
+}
+.coach-banner b { color: var(--ink); }
+.ghost-pill-btn.on {
+  background: var(--surface-tint);
+  border-color: #0866ff;
+  color: var(--blue);
+  box-shadow: none;
+}
+.start-btn {
+  background: #0866ff;
+  box-shadow: none;
+  text-transform: none;
+  letter-spacing: 0;
+  font-weight: 800;
+  border-radius: 12px;
+}
+.walk-play-btn.fly3d {
+  background: #0866ff;
+  color: #ffffff;
+  border: 0;
+  box-shadow: var(--shadow-sm);
+}
+.sq-mem {
+  background: var(--bg);
+  border: 1px solid var(--line);
+  color: var(--ink);
+}
+.sq-mem.done { border-color: var(--green); background: var(--bg); }
+.sq-mem.idle { border-color: var(--line); background: var(--bg); }
+.sq-dot { background: var(--surface); }
+.ai-home-title,
+.squad-sub,
+.squad-sub b,
+.fly3d-stats b,
+.trophy-item b { color: var(--ink); }
+.fly3d-hud .fly3d-stats b { color: #ffffff; }
+.trophy-pr-bar {
+  background: var(--bg);
+  border: 1px solid var(--line);
+  color: var(--ink);
+}
+.rhythm-fill { background: #0866ff; }
+.rhythm-fill.best { background: #31a24c; box-shadow: none; }
+
+/* Flat Facebook-Style Edge-to-Edge Bottom Navigation */
+nav.bnav {
+  left: 0;
+  right: 0;
+  bottom: 0;
+  max-width: 100%;
+  border-radius: 0;
+  border: 0;
+  border-top: 1px solid var(--line);
+  background: var(--surface);
+  backdrop-filter: none;
+  box-shadow: none;
+  padding: 4px 4px calc(6px + var(--safe-bot));
+  display: grid;
+  grid-template-columns: repeat(5, 1fr);
+  gap: 0;
+}
+nav.bnav button {
+  padding: 6px 2px;
+  border-radius: 8px;
+  font-size: 10.5px;
+  font-weight: 600;
+  color: var(--muted);
+  position: relative;
+}
+nav.bnav button.on {
+  color: #0866ff;
+  background: transparent;
+  font-weight: 700;
+}
+nav.bnav button.on::before {
+  content: '';
+  position: absolute;
+  top: -4px;
+  left: 18%;
+  right: 18%;
+  height: 2.5px;
+  background: #0866ff;
+  border-radius: 0 0 3px 3px;
+}
+
+/* Light Mode Specific Contrast Polish */
+:root[data-theme='light'] .cb,
+:root[data-theme='light'] .ws-ov,
+:root[data-theme='light'] .ws-head,
+:root[data-theme='light'] .walk-top,
+:root[data-theme='light'] .walk-sheet,
+:root[data-theme='light'] .cal-box,
+:root[data-theme='light'] .sf-link-row,
+:root[data-theme='light'] .rk-card,
+:root[data-theme='light'] .rc-card,
+:root[data-theme='light'] .ws-stat {
+  background: #ffffff;
+  color: #050505;
+  border-color: #dadde1;
+}
+:root[data-theme='light'] .cal-cell {
+  background: #f0f2f5;
+  color: #050505;
+}
+:root[data-theme='light'] .cal-cell.sel {
+  background: #e7f3ff;
+  border-color: #0866ff;
+}
+:root[data-theme='light'] .rx-btn,
+:root[data-theme='light'] .cmt-bubble,
+:root[data-theme='light'] .wk-cmp-item,
+:root[data-theme='light'] .code-box {
+  background: #f0f2f5;
+  color: #050505;
+  border-color: #dadde1;
+}
+:root[data-theme='light'] .toast {
+  background: #1c1e21;
+  color: #ffffff;
+  border: 0;
+}
+.squad-pill { color: var(--blue); }
+:root[data-theme='light'] .sq-mem.done small { color: #1f7a36; }
+:root[data-theme='light'] .sq-mem.idle small { color: #b45309; }
+:root[data-theme='light'] .sq-mem.idle .sq-dot { border-color: #d97706; color: #b45309; }
