@@ -1,12 +1,12 @@
 export const APP_CONFIG = {
   APP_NAME: 'ShareFit',
-  APP_VERSION: '2.0.0',
+  APP_VERSION: '2.1.0',
   APP_SCHEMA_VER: 2,
   NATIVE_VERSION: 1,
   // Populated automatically when pushed to GitHub (owner/repo)
   GITHUB_REPO: 'tombin20/sharefit-app',
-  // Optional standalone cloud sync server for multi-device Group Sync & Google Auth bridge
-  DEFAULT_SYNC_URL: '',
+  // Brand-new standalone ShareFit Sync Worker + fresh D1 DB (100% separate from old web)
+  DEFAULT_SYNC_URL: 'https://sharefit-sync.tombin2k.workers.dev',
   // Optional Google OAuth Web Client ID for direct Google Drive sync
   DEFAULT_GOOGLE_CLIENT_ID: '',
 };

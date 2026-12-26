@@ -4,19 +4,11 @@ import { App as CapApp } from '@capacitor/app';
 import { Browser } from '@capacitor/browser';
 import { StatusBar, Style } from '@capacitor/status-bar';
 
-import { APP_CONFIG, getSyncUrl, setSyncUrl, getGithubRepo } from './config.js';
-import { getCachedMediaUrlSync, getStorageStats, formatBytes, clearAllLocalData } from './storage/db.js';
+import { APP_CONFIG, getSyncUrl, getGithubRepo } from './config.js';
+import { formatBytes } from './storage/compress.js';
 import { store, parseImgs, todayVN, yestVN } from './services/sync.js';
-import {
-  isDriveConnected,
-  hasValidDriveToken,
-  setDriveAuth,
-  clearDriveAuth,
-  requestDriveReconnect,
-  fullBackupToDrive,
-  restoreFromDrive,
-} from './services/drive.js';
-import { walkEngine, formatDuration, formatPace, formatKm } from './services/walkEngine.js';
+import { hasValidDriveToken, setDriveAuth, openDriveRefreshFlow } from './services/drive.js';
+import { walkEngine, formatDuration, formatKm } from './services/walkEngine.js';
 import {
   confirmBootSuccess,
   getInstalledVersionInfo,
@@ -31,7 +23,7 @@ import {
   openWalkSummary,
   formatWalkDateVN,
 } from './features/walkView.js';
-import { renderChartHtml, bindChartEvents } from './features/charts.js';
+import { renderChartHtml, renderChartFooterControls, bindChartEvents } from './features/charts.js';
 import {
   BADGE,
   WKD,
@@ -62,30 +54,27 @@ const IC = {
 };
 
 const S = {
-  tab: 'cal', // cal | walk | add | body | rank | me
-  sub: null, // album | wlist | walkhist | groups
+  tab: 'cal',
+  sub: null,
   sel: todayVN(),
   mon: new Date(),
   pd: null,
-  bt: 'my', // my | fr
-  met: 'w', // w | b
+  met: 'w',
   rg: 30,
   cmp: false,
   cA: null,
   cB: null,
   sh: null,
-  rk: 'streak', // streak | days | walk | rec
-  rkWalkMode: 'dist', // dist | dur
+  rk: 'streak',
+  rkWalkMode: 'dist',
   cm: {},
   vr: 0,
-  vp: null,
   pendingUpdate: null,
   installedVersion: APP_CONFIG.APP_VERSION,
-  storageStats: null,
   selectedFiles: [],
+  loading: false,
 };
 
-// Overlay stack for Android back button handling
 const overlayStack = [];
 function pushOverlay(id, closeFn) {
   overlayStack.push({ id, closeFn });
@@ -117,12 +106,10 @@ const getUser = (id) => store.data.users.find((u) => u.id === id) || { id, name:
 
 function avatarHtml(u, z = 40) {
   const st = `style="width:${z}px;height:${z}px;font-size:${Math.round(z * 0.42)}px"`;
-  const src = getCachedMediaUrlSync(u?.avatar, true);
-  if (src) return `<img class="av" ${st} src="${esc(src)}" referrerpolicy="no-referrer">`;
+  if (u?.avatar) return `<img class="av" ${st} src="${esc(u.avatar)}" referrerpolicy="no-referrer">`;
   return `<div class="av ini" ${st}>${esc((u?.name || '?')[0].toUpperCase())}</div>`;
 }
 
-// Compute active workout days (both posts AND GPS walks count toward streaks!)
 function userStats(uid) {
   const d = store.data;
   const ds = [
@@ -141,7 +128,8 @@ function userStats(uid) {
   }
   const t = d.today || todayVN();
   const y = yestVN();
-  return { days: ds.length, best, cur: prev === t || prev === y ? run : 0 };
+  const walkKm = (d.walks || []).filter((w) => w.user_id === uid).reduce((s, w) => s + (+w.distance || 0), 0);
+  return { days: ds.length, best, cur: prev === t || prev === y ? run : 0, walkKm };
 }
 
 function getMyLatestBody() {
@@ -172,6 +160,55 @@ const ctx = {
   },
 };
 
+function handleDriveError(err) {
+  const msg = String(err?.message || err || '');
+  if (msg.includes('DRIVE_TOKEN_EXPIRED')) {
+    if (confirm('Phiên kết nối Google Drive đã hết hạn (sau 1 giờ). Bấm OK để xác nhận nhanh Google Drive rồi thử lại nhé!')) {
+      openDriveRefreshFlow().catch((e) => alert(e.message || e));
+    }
+    return true;
+  }
+  return false;
+}
+
+/* ===== MANDATORY GOOGLE SIGN-IN SCREEN (NO GUEST MODE!) ===== */
+function renderLoginScreen() {
+  return `<div class="login-shell">
+    <div class="login-hero">
+      <img src="./icon-192.png" alt="ShareFit">
+      <h1>ShareFit</h1>
+      <p>Cùng nhau giữ lịch tập &amp; theo dõi đi bộ GPS</p>
+    </div>
+    <div class="login-card">
+      <h3 style="margin:0 0 8px;font-size:17px;color:var(--ink)">Đăng nhập để bắt đầu</h3>
+      <p class="t-muted t-sm" style="margin:0 0 18px;line-height:1.55">
+        ShareFit yêu cầu tài khoản Google để tự động lưu toàn bộ ảnh và dữ liệu tập luyện trực tiếp lên <b>Google Drive của riêng bạn</b> (không làm nặng bộ nhớ máy) và đồng bộ nhóm với bạn bè.
+      </p>
+
+      <div class="sf-link-row" style="cursor:default;box-shadow:none;background:var(--surface-soft)">
+        <div class="sf-ico emerald">☁️</div>
+        <div class="sf-row-mid"><b>Lưu trực tiếp Google Drive</b><span>Tự động thêm &amp; xoá ảnh chuẩn WebP siêu nhẹ</span></div>
+      </div>
+      <div class="sf-link-row" style="cursor:default;box-shadow:none;background:var(--surface-soft)">
+        <div class="sf-ico teal">🗺️</div>
+        <div class="sf-row-mid"><b>Đi bộ GPS Google Maps</b><span>Đo quãng đường, tốc độ, bước chân, calo &amp; độ cao</span></div>
+      </div>
+      <div class="sf-link-row" style="cursor:default;box-shadow:none;background:var(--surface-soft);margin-bottom:18px">
+        <div class="sf-ico amber">👥</div>
+        <div class="sf-row-mid"><b>Chia sẻ nhóm bằng mã mời</b><span>Xem chuỗi tập, kỷ lục, cân nặng &amp; bản đồ đi bộ</span></div>
+      </div>
+
+      <button class="g-btn" id="btn-google-login">
+        <svg viewBox="0 0 24 24" width="20" height="20" fill="currentColor"><path d="M21.35 11.1H12v2.98h5.35c-.24 1.38-1.45 4.04-5.35 4.04-3.22 0-5.85-2.67-5.85-5.96s2.63-5.96 5.85-5.96c1.83 0 3.06.78 3.76 1.45l2.56-2.47C16.68 3.65 14.55 2.7 12 2.7 6.86 2.7 2.7 6.86 2.7 12s4.16 9.3 9.3 9.3c5.37 0 8.93-3.77 8.93-9.08 0-.61-.07-1.08-.15-1.12z"/></svg>
+        Đăng nhập bằng Google
+      </button>
+      <p class="t-muted t-xs" style="text-align:center;margin:12px 0 0">
+        Chỉ sử dụng quyền <b>drive.file</b> — ứng dụng chỉ thấy các tệp do chính ShareFit tạo ra.
+      </p>
+    </div>
+  </div>`;
+}
+
 /* ===== TOP APP BAR ===== */
 function topBarHtml() {
   const d = store.data;
@@ -183,7 +220,7 @@ function topBarHtml() {
       <img src="./icon-192.png" alt="ShareFit">
       <div class="brand-txt">
         <b>ShareFit</b>
-        <small>v${esc(S.installedVersion)}${isDriveConnected() ? ' · Drive ✓' : ''}</small>
+        <small>v${esc(S.installedVersion)} · Drive ${hasValidDriveToken() ? '✓' : '↻'}</small>
       </div>
     </div>
     <div class="top-actions">
@@ -196,32 +233,6 @@ function topBarHtml() {
   </div>`;
 }
 
-/* ===== ONBOARDING (Brand-new standalone app, zero blockers!) ===== */
-function renderOnboarding() {
-  const syncUrl = getSyncUrl();
-  return `<div class="onboard">
-    <img class="onboard-logo" src="./icon-192.png" alt="ShareFit">
-    <h1 style="font-size:34px;font-weight:900;margin-bottom:8px">ShareFit</h1>
-    <p class="m" style="margin:0 0 24px;font-size:15px">Phiên bản hoàn toàn mới — lưu ảnh siêu nhẹ trực tiếp trên máy, theo dõi đi bộ GPS bản đồ tối, đồng bộ Google Drive & tạo nhóm cùng bạn bè.</p>
-    <div class="card">
-      <label>Tên hiển thị của bạn</label>
-      <input id="ob-name" maxlength="30" placeholder="VD: Minh Anh">
-      <label>Giới tính (không bắt buộc)</label>
-      <select id="ob-gender">
-        <option value="">Chọn</option>
-        <option value="Nam">Nam</option>
-        <option value="Nữ">Nữ</option>
-      </select>
-      <button class="p w" id="ob-start">Bắt đầu ngay</button>
-    </div>
-    ${
-      syncUrl
-        ? `<button class="w" style="margin-top:8px" id="ob-google">Đăng nhập bằng Google &amp; Drive</button>`
-        : `<p class="m xs" style="text-align:center;margin-top:12px">Dữ liệu &amp; ảnh được nén siêu nhẹ và lưu thẳng trong app. Bạn có thể kết nối Google Drive hoặc Nhóm bất cứ lúc nào trong Hồ sơ.</p>`
-    }
-  </div>`;
-}
-
 /* ===== HOME / CALENDAR TAB ===== */
 function renderWalkMiniCard(w) {
   const u = getUser(w.user_id);
@@ -229,14 +240,14 @@ function renderWalkMiniCard(w) {
   const cmts = (store.data.walk_comments || []).filter((c) => c.walk_id === w.id).length;
   return `<div class="walk-card" data-open-walk="${w.id}">
     <div class="walk-card-top">
-      <div class="row" style="gap:9px">
-        ${avatarHtml(u, 34)}
-        <div>
-          <b style="font-size:14.5px;display:block">${formatKm(w.distance, 2)}km ${esc(w.activity || 'Walk')}</b>
-          <span class="m xs">${esc(u.name)} · ${formatWalkDateVN(w.started || w.created)}</span>
+      <div class="sf-row" style="gap:10px;min-width:0">
+        ${avatarHtml(u, 36)}
+        <div class="sf-flex">
+          <b style="font-size:15px;display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${formatKm(w.distance, 2)}km ${esc(w.activity || 'Walk')}</b>
+          <span class="t-muted t-xs">${esc(u.name)} · ${formatWalkDateVN(w.started || w.created)}</span>
         </div>
       </div>
-      <span class="walk-badge">GPS MAP ›</span>
+      <span class="walk-badge">Bản đồ ›</span>
     </div>
     <div class="walk-stats-mini">
       <div><b>${formatKm(w.distance, 2)}</b><small>km</small></div>
@@ -244,7 +255,7 @@ function renderWalkMiniCard(w) {
       <div><b>${w.steps || 0}</b><small>Bước</small></div>
       <div><b>${w.calories || 0}</b><small>Calo</small></div>
     </div>
-    ${likes || cmts ? `<div class="m xs" style="margin-top:8px">❤ ${likes} · 💬 ${cmts}</div>` : ''}
+    ${likes || cmts ? `<div class="t-muted t-xs" style="margin-top:8px">❤ ${likes} · 💬 ${cmts}</div>` : ''}
   </div>`;
 }
 
@@ -259,15 +270,15 @@ function renderPostCard(p) {
 
   const mediaHtml =
     imgs.length > 1
-      ? `<div class="mw"><div class="mm">${imgs
-          .map((uRef, idx) => `<img class="ph" loading="lazy" src="${esc(getCachedMediaUrlSync(uRef, false))}" data-lb-post="${p.id}" data-lb-idx="${idx}">`)
-          .join('')}</div><span class="cn">${imgs.length} ảnh</span></div>`
-      : `<div class="mw"><img class="ph" loading="lazy" src="${esc(getCachedMediaUrlSync(imgs[0], false))}" data-lb-post="${p.id}" data-lb-idx="0"></div>`;
+      ? `<div class="media-wrap"><div class="media-strip">${imgs
+          .map((uRef, idx) => `<img class="post-img" loading="lazy" referrerpolicy="no-referrer" src="${esc(uRef)}" data-lb-post="${p.id}" data-lb-idx="${idx}">`)
+          .join('')}</div><span class="media-count">${imgs.length} ảnh</span></div>`
+      : `<div class="media-wrap"><img class="post-img" loading="lazy" referrerpolicy="no-referrer" src="${esc(imgs[0])}" data-lb-post="${p.id}" data-lb-idx="0"></div>`;
 
-  return `<div class="card">
-    <div class="row">
+  return `<div class="sf-card">
+    <div class="sf-row">
       ${avatarHtml(u, 42)}
-      <div class="f">
+      <div class="sf-flex">
         <b>${esc(u.name)}</b>
         <div class="chips">
           <span>${new Date(p.created).toTimeString().slice(0, 5)}</span>
@@ -278,16 +289,16 @@ function renderPostCard(p) {
       </div>
       ${
         p.user_id === d.me
-          ? `<button data-edit-post="${p.id}" style="padding:6px 11px;font-size:12.5px">Sửa</button>
-             <button data-del-post="${p.id}" style="padding:6px 11px;font-size:12.5px" class="dng">Xoá</button>`
+          ? `<button data-edit-post="${p.id}" style="padding:6px 11px;font-size:12px">Sửa</button>
+             <button data-del-post="${p.id}" style="padding:6px 11px;font-size:12px" class="btn-danger">Xoá</button>`
           : ''
       }
     </div>
-    ${p.title ? `<div class="pt">${esc(p.title)}</div>` : ''}
-    ${p.note ? `<div class="pn">${esc(p.note)}</div>` : ''}
+    ${p.title ? `<div class="post-title">${esc(p.title)}</div>` : ''}
+    ${p.note ? `<div class="post-note">${esc(p.note)}</div>` : ''}
     ${mediaHtml}
-    <div class="act">
-      <button class="${liked ? 'on' : ''}" data-like-post="${p.id}">
+    <div class="act-bar">
+      <button class="${liked ? 'liked' : ''}" data-like-post="${p.id}">
         <svg viewBox="0 0 24 24" width="18" height="18" fill="${liked ? 'currentColor' : 'none'}" stroke="currentColor" stroke-width="2"><path d="M12 21s-7-4.6-9.3-9A5.3 5.3 0 0 1 12 6a5.3 5.3 0 0 1 9.3 6c-2.3 4.4-9.3 9-9.3 9z"/></svg>
         ${likes.length}
       </button>
@@ -298,7 +309,7 @@ function renderPostCard(p) {
     </div>
     ${
       likes.length
-        ? `<div class="m xs" style="margin-top:8px">❤ ${likes
+        ? `<div class="t-muted t-xs" style="margin-top:8px">❤ ${likes
             .slice(0, 3)
             .map((l) => esc(getUser(l.user_id).name))
             .join(', ')}${likes.length > 3 ? ` và ${likes.length - 3} người khác` : ''}</div>`
@@ -306,18 +317,18 @@ function renderPostCard(p) {
     }
     ${
       S.cm[p.id]
-        ? `<div class="cm">
+        ? `<div class="cmt-list">
             ${cmts
               .map((c) => {
                 const cu = getUser(c.user_id);
-                return `<div class="r">${avatarHtml(cu, 30)}<div class="bb"><b>${esc(cu.name)}</b><br>${esc(c.text)}</div>${
+                return `<div class="cmt-row">${avatarHtml(cu, 30)}<div class="cmt-bubble"><b>${esc(cu.name)}</b><br>${esc(c.text)}</div>${
                   c.user_id === d.me || p.user_id === d.me ? `<button data-del-cmt="${c.id}" style="padding:4px 10px">×</button>` : ''
                 }</div>`;
               })
               .join('')}
-            <div class="row" style="margin-top:8px">
+            <div class="sf-row" style="margin-top:8px">
               <input id="ci-${p.id}" maxlength="300" placeholder="Viết bình luận..." style="margin:0">
-              <button class="p" data-send-cmt="${p.id}">Gửi</button>
+              <button class="btn-primary" data-send-cmt="${p.id}">Gửi</button>
             </div>
           </div>`
         : ''
@@ -327,6 +338,7 @@ function renderPostCard(p) {
 
 function renderCalTab() {
   const d = store.data;
+  const myStat = userStats(d.me);
   const m = S.mon,
     y = m.getFullYear(),
     mo = m.getMonth();
@@ -343,20 +355,23 @@ function renderCalTab() {
 
   const sGroups = getStoryGroups(d);
   const storiesHtml = `<div class="sts">
-    <div class="st" id="open-wrapped-0"><div class="rg${wkSeen ? ' sn' : ''}"><div class="bdg">${BADGE(50)}</div></div><span>Wrapped</span></div>
+    <div class="st-item" id="open-wrapped-0"><div class="rg${wkSeen ? ' sn' : ''}"><div class="bdg">${BADGE(48)}</div></div><span>Wrapped</span></div>
     ${sGroups
       .map(
         (g, i) =>
-          `<div class="st" data-open-story="${i}"><div class="rg${g.un ? '' : ' sn'}">${avatarHtml(getUser(g.id), 56)}</div><span>${esc(g.id === d.me ? 'Bạn' : getUser(g.id).name)}</span></div>`
+          `<div class="st-item" data-open-story="${i}"><div class="rg${g.un ? '' : ' sn'}">${avatarHtml(getUser(g.id), 54)}</div><span>${esc(g.id === d.me ? 'Bạn' : getUser(g.id).name)}</span></div>`
       )
       .join('')}
   </div>`;
 
-  const whoHtml = `<div class="who">${d.users
-    .map((u) => ({ u, ...userStats(u.id) }))
-    .sort((a, b) => (a.u.id === d.me ? -1 : b.u.id === d.me ? 1 : b.cur - a.cur || b.days - a.days))
-    .map((e) => `<div class="u">${avatarHtml(e.u, 36)}<div><b>${esc(e.u.name)}</b><div class="s"><span class="fl">🔥 ${e.cur}</span> · ${e.days} ngày</div></div></div>`)
-    .join('')}</div>`;
+  const whoHtml =
+    d.users.length > 1
+      ? `<div class="who">${d.users
+          .map((u) => ({ u, ...userStats(u.id) }))
+          .sort((a, b) => (a.u.id === d.me ? -1 : b.u.id === d.me ? 1 : b.cur - a.cur || b.days - a.days))
+          .map((e) => `<div class="u">${avatarHtml(e.u, 36)}<div><b>${esc(e.u.name)}</b><div class="sub-s"><span class="fl">🔥 ${e.cur}</span> · ${e.days} ngày</div></div></div>`)
+          .join('')}</div>`
+      : '';
 
   let cells = '';
   for (let day = 1; day <= n; day++) {
@@ -364,11 +379,10 @@ function renderCalTab() {
     const ps = d.posts.filter((p) => p.date === k);
     const ws = (d.walks || []).filter((w) => w.date === k);
     const uids = [...new Set([...ps.map((p) => p.user_id), ...ws.map((w) => w.user_id)])];
-    const done = uids.length > 0;
-    cells += `<div class="c${k === S.sel ? ' sel' : ''}${k === d.today ? ' td' : ''}${done ? ' dn' : ''}" data-sel-day="${k}">
+    cells += `<div class="cal-cell${k === S.sel ? ' sel' : ''}${k === d.today ? ' td' : ''}${uids.length ? ' dn' : ''}" data-sel-day="${k}">
       <b>${day}</b>
-      ${ws.length ? '<span class="wdot" title="Có buổi đi bộ GPS"></span>' : ''}
-      <div class="th">${uids.slice(0, 3).map((id) => avatarHtml(getUser(id), 18)).join('')}</div>
+      ${ws.length ? '<span class="wdot"></span>' : ''}
+      <div class="cal-th">${uids.slice(0, 3).map((id) => avatarHtml(getUser(id), 18)).join('')}</div>
     </div>`;
   }
 
@@ -378,20 +392,40 @@ function renderCalTab() {
 
   return `
     ${topBarHtml()}
+    <div class="hero-card">
+      <div class="hero-top">
+        <div>
+          <span class="hero-pill">Hoạt động của bạn</span>
+          <div style="font-size:21px;font-weight:900;margin-top:8px">Xin chào, ${esc(getUser(d.me).name)}</div>
+        </div>
+        <div class="hero-badge-score">
+          <b>🔥 ${myStat.cur}</b>
+          <small>Chuỗi ngày</small>
+        </div>
+      </div>
+      <div class="hero-metrics">
+        <div><small>Tổng ngày tập</small><b>${myStat.days}</b></div>
+        <div><small>Chuỗi kỷ lục</small><b>${myStat.best}</b></div>
+        <div><small>Đi bộ GPS</small><b>${myStat.walkKm.toFixed(1)} km</b></div>
+      </div>
+    </div>
+
     ${
       d.hidden_new_items > 0
-        ? `<div class="card card-glow" style="padding:11px 14px;font-size:13px">✨ Có ${d.hidden_new_items} nội dung từ tính năng mới chưa hiển thị trên phiên bản này. <a href="#" id="inline-upd-link" style="color:var(--ac);font-weight:700">Cập nhật ngay</a></div>`
+        ? `<div class="sf-card" style="background:var(--surface-tint);border-color:rgba(16,185,129,0.35);padding:12px 14px;font-size:13px">✨ Có ${d.hidden_new_items} nội dung từ tính năng mới chưa hiển thị trên bản này. <a href="#" id="inline-upd-link" style="color:var(--green-deep);font-weight:800">Cập nhật ngay</a></div>`
         : ''
     }
+
     ${storiesHtml}
     ${whoHtml}
+
     <div class="cal-box">
-      <div class="hd">
+      <div class="cal-hd">
         <button id="cal-prev">‹</button>
         <b>Tháng ${mo + 1}, ${y}</b>
         <button id="cal-next">›</button>
       </div>
-      <div class="g">
+      <div class="cal-grid">
         ${'CN,T2,T3,T4,T5,T6,T7'.split(',').map((x) => `<i>${x}</i>`).join('')}
         ${'<div></div>'.repeat(f)}
         ${cells}
@@ -400,19 +434,19 @@ function renderCalTab() {
 
     <div style="display:flex;align-items:center;justify-content:space-between;margin:18px 0 8px">
       <h3 style="margin:0">Ngày ${S.sel.split('-').reverse().join('/')}</h3>
-      <span class="m xs">${selWalks.length ? selWalks.length + ' buổi đi bộ · ' : ''}${selPosts.length} bài đăng</span>
+      <span class="t-muted t-xs">${selWalks.length ? selWalks.length + ' buổi đi bộ · ' : ''}${selPosts.length} bài đăng</span>
     </div>
 
-    ${canMk ? `<button class="p w" style="margin-bottom:10px" id="btn-mkup">⏪ Đăng bù ngày này để giữ chuỗi</button>` : ''}
+    ${canMk ? `<button class="btn-primary btn-full" style="margin-bottom:10px" id="btn-mkup">⏪ Đăng bù ngày này để giữ chuỗi</button>` : ''}
     ${selWalks.map(renderWalkMiniCard).join('')}
     ${selPosts.map(renderPostCard).join('')}
     ${
       !selWalks.length && !selPosts.length
-        ? `<div class="card m" style="text-align:center;padding:24px 16px">
-            Chưa có hoạt động nào trong ngày này.<br>
-            <div class="two" style="margin-top:14px">
-              <button class="p" id="empty-go-add">+ Đăng ảnh tập</button>
-              <button class="p-pink" id="empty-go-walk">🏃 Đi bộ GPS</button>
+        ? `<div class="sf-card" style="text-align:center;padding:22px 16px">
+            <div class="t-muted t-sm">Chưa có bài tập hay buổi đi bộ nào trong ngày này.</div>
+            <div class="sf-grid-2" style="margin-top:14px">
+              <button class="btn-primary" id="empty-go-add">+ Đăng ảnh tập</button>
+              <button class="btn-soft" id="empty-go-walk">🗺️ Đi bộ GPS</button>
             </div>
           </div>`
         : ''
@@ -435,33 +469,36 @@ function renderAddTab() {
       <button id="pd0" class="${mk ? '' : 'on'}">Hôm nay</button>
       <button id="pd1" class="${mk ? 'on' : ''}" ${haveY ? 'disabled' : ''}>Hôm qua (đăng bù)</button>
     </div>
-    <div class="card m sm" style="margin-top:0">
-      Đăng cho ngày: <b style="color:var(--tx)">${fd(S.pd)}</b>
-      <div class="xs" style="margin-top:4px">Ảnh sẽ tự động nén chuẩn WebP siêu nhẹ (~60–120KB/ảnh) và lưu trực tiếp trong app${isDriveConnected() ? ' + đồng bộ Google Drive' : ''}.</div>
+    <div class="sf-card t-sm" style="margin-top:0;background:var(--surface-tint);border-color:rgba(16,185,129,0.25)">
+      Đăng cho ngày: <b>${fd(S.pd)}</b>
+      <div class="t-xs t-muted" style="margin-top:4px">Ảnh sẽ được nén WebP siêu nhẹ và lưu thẳng lên thư mục <b>ShareFit Data</b> trên Google Drive của bạn (không tốn dung lượng app).</div>
     </div>
-    <label class="drop" for="post-files">
-      <div id="pvs" class="pvs">${S.selectedFiles.map((f) => `<img src="${URL.createObjectURL(f)}">`).join('')}</div>
-      <span id="pt" ${S.selectedFiles.length ? 'hidden' : ''}>
+    <label class="drop-zone" for="post-files">
+      <div id="pvs" class="drop-pvs">${S.selectedFiles.map((f) => `<img src="${URL.createObjectURL(f)}">`).join('')}</div>
+      <span id="pt" class="drop-prompt" ${S.selectedFiles.length ? 'hidden' : ''}>
         ${ic(IC.add, 34)}
         <b>Chạm để chọn ảnh</b>
-        <small>Tối đa 10 ảnh · Tự động tối ưu dung lượng</small>
+        <small class="t-muted">Chọn tối đa 10 ảnh · Lưu trực tiếp lên Google Drive</small>
       </span>
     </label>
     <input id="post-files" type="file" accept="image/*" multiple hidden>
-    <label>Tiêu đề</label>
-    <input id="ti" maxlength="80" placeholder="VD: Tập lưng xô · 5km buổi sáng">
-    <label>Ghi chú</label>
-    <textarea id="no" rows="3" maxlength="500" placeholder="Cảm nhận buổi tập hôm nay..."></textarea>
-    <div class="two">
-      <div><label>Cân nặng (kg)</label><input id="pw" type="number" step="0.1" placeholder="Không bắt buộc"></div>
-      <div><label>Chiều cao (cm)</label><input id="ph" type="number" step="0.1" placeholder="Không bắt buộc"></div>
+
+    <div class="sf-card">
+      <label class="fld-lbl">Tiêu đề</label>
+      <input id="ti" maxlength="80" placeholder="VD: Buổi tập lưng xô / Chạy 5km">
+      <label class="fld-lbl">Ghi chú</label>
+      <textarea id="no" rows="3" maxlength="500" placeholder="Cảm nhận buổi tập hôm nay..."></textarea>
+      <div class="sf-grid-2">
+        <div><label class="fld-lbl">Cân nặng (kg)</label><input id="pw" type="number" step="0.1" placeholder="Tuỳ chọn"></div>
+        <div><label class="fld-lbl">Chiều cao (cm)</label><input id="ph" type="number" step="0.1" placeholder="Tuỳ chọn"></div>
+      </div>
+      <button class="btn-primary btn-full" id="btn-submit-post">Đăng bài lên Drive</button>
+      <p id="post-st" class="t-muted t-xs" style="text-align:center;margin:10px 0 0"></p>
     </div>
-    <button class="p w" id="btn-submit-post">Đăng bài</button>
-    <p id="post-st" class="m sm" style="text-align:center"></p>
   `;
 }
 
-/* ===== BODY & CHARTS TAB ===== */
+/* ===== BODY & PROGRESSION TAB (Screenshot 3 Emerald Hero + Floating White Cards!) ===== */
 function renderBodyTab() {
   const d = store.data;
   const me = getUser(d.me);
@@ -470,67 +507,71 @@ function renderBodyTab() {
   const l0 = L[0];
   const fd = (dt) => dt.split('-').reverse().join('/');
   const bmi = l0 ? (l0.weight / (l0.height / 100) ** 2).toFixed(1) : '–';
-
-  let content = '';
-  if (S.bt === 'my') {
-    const weekAgo = wkD(Date.parse(d.today) - 6 * WKD);
-    content = `
-      <div class="card card-glow">
-        <div class="m sm">${l0 ? 'Lần nhập gần nhất · ' + fd(l0.date) : 'Chưa có dữ liệu cơ thể'}</div>
-        <div class="big">${l0 ? l0.weight : '–'}<small class="m" style="font-size:18px;font-weight:600"> kg</small></div>
-        <div class="chips" style="margin-top:8px">
-          <span>BMI ${bmi}</span>
-          <span>${l0 ? l0.height : '–'} cm</span>
-          ${me.gender ? `<span>${esc(me.gender)}</span>` : ''}
-        </div>
-      </div>
-      <h3>Cập nhật hôm nay · ${fd(d.today)}</h3>
-      ${t ? `<p class="m sm">Hôm nay bạn đã nhập ${t.weight} kg. Lưu mới sẽ cập nhật lại.</p>` : ''}
-      <div class="card">
-        <label>Giới tính</label>
-        <select id="bg">
-          <option value="">Chọn</option>
-          <option value="Nam" ${me.gender === 'Nam' ? 'selected' : ''}>Nam</option>
-          <option value="Nữ" ${me.gender === 'Nữ' ? 'selected' : ''}>Nữ</option>
-        </select>
-        <div class="two">
-          <div><label>Chiều cao (cm)</label><input id="bh" type="number" step="0.1" value="${l0?.height || ''}"></div>
-          <div><label>Cân nặng (kg)</label><input id="bw" type="number" step="0.1" value="${t?.weight || ''}"></div>
-        </div>
-        <button class="p w" id="btn-save-body">Lưu hôm nay</button>
-      </div>
-      <h3>Lịch sử 7 ngày gần nhất</h3>
-      ${
-        L.filter((l) => l.date >= weekAgo)
-          .map((l) => `<div class="card row" style="padding:11px 14px;margin:7px 0"><span class="f">${fd(l.date)}</span><b>${l.weight} kg</b><span class="m sm">${l.height} cm</span></div>`)
-          .join('') || '<p class="m sm">Chưa có dữ liệu trong 7 ngày qua.</p>'
-      }
-    `;
-  } else {
-    content = `
-      <div class="tabs">
-        <button class="${S.met === 'w' ? 'on' : ''}" id="met-w">Cân nặng</button>
-        <button class="${S.met === 'b' ? 'on' : ''}" id="met-b">Chỉ số BMI</button>
-      </div>
-      <div class="card">
-        <b>${S.met === 'w' ? 'Biểu đồ Cân nặng (kg)' : 'Biểu đồ Chỉ số BMI'}</b>
-        ${renderChartHtml(S, ctx)}
-      </div>
-    `;
-  }
+  const bmiStatus = l0
+    ? +bmi < 18.5
+      ? 'Thiếu cân'
+      : +bmi < 23
+        ? 'Cân đối'
+        : +bmi < 25
+          ? 'Hơi thừa cân'
+          : 'Thừa cân'
+    : 'Chưa có dữ liệu';
+  const weekAgo = wkD(Date.parse(d.today) - 6 * WKD);
 
   return `
     ${topBarHtml()}
-    <h2>Cơ thể &amp; Thống kê</h2>
-    <div class="tabs">
-      <button class="${S.bt === 'my' ? 'on' : ''}" id="bt-my">Của tôi</button>
-      <button class="${S.bt === 'fr' ? 'on' : ''}" id="bt-fr">Biểu đồ &amp; Nhóm</button>
+    <div class="prog-hero">
+      <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:8px">
+        <b style="font-size:19px;font-weight:900">Tiến trình cơ thể</b>
+        <div class="tabs" style="margin:0;width:160px">
+          <button class="${S.met === 'w' ? 'on' : ''}" id="met-w" style="padding:6px 4px;font-size:11.5px">Cân nặng</button>
+          <button class="${S.met === 'b' ? 'on' : ''}" id="met-b" style="padding:6px 4px;font-size:11.5px">BMI</button>
+        </div>
+      </div>
+      ${renderChartHtml(S, ctx, true)}
     </div>
-    ${content}
+
+    <div class="prog-float-grid">
+      <div class="prog-stat-card">
+        <div class="lbl">⚖️ Cân nặng</div>
+        <div class="val">${l0 ? l0.weight : '–'}<span style="font-size:14px;font-weight:700;color:var(--muted)"> kg</span></div>
+        <div class="sub">${l0 ? fd(l0.date) : 'Chưa nhập'}</div>
+      </div>
+      <div class="prog-stat-card">
+        <div class="lbl">💚 Chỉ số BMI</div>
+        <div class="val">${bmi}</div>
+        <div class="sub">${bmiStatus}${l0 ? ' · ' + l0.height + 'cm' : ''}</div>
+      </div>
+    </div>
+
+    ${renderChartFooterControls(S, ctx)}
+
+    <h3>Cập nhật hôm nay · ${fd(d.today)}</h3>
+    <div class="sf-card">
+      ${t ? `<p class="t-muted t-xs" style="margin:0 0 10px">Hôm nay bạn đã ghi ${t.weight} kg. Nhập mới sẽ cập nhật lại.</p>` : ''}
+      <label class="fld-lbl">Giới tính</label>
+      <select id="bg">
+        <option value="">Chọn</option>
+        <option value="Nam" ${me.gender === 'Nam' ? 'selected' : ''}>Nam</option>
+        <option value="Nữ" ${me.gender === 'Nữ' ? 'selected' : ''}>Nữ</option>
+      </select>
+      <div class="sf-grid-2">
+        <div><label class="fld-lbl">Chiều cao (cm)</label><input id="bh" type="number" step="0.1" value="${l0?.height || ''}"></div>
+        <div><label class="fld-lbl">Cân nặng (kg)</label><input id="bw" type="number" step="0.1" value="${t?.weight || ''}"></div>
+      </div>
+      <button class="btn-primary btn-full" id="btn-save-body">Lưu chỉ số hôm nay</button>
+    </div>
+
+    <h3>Lịch sử 7 ngày gần nhất</h3>
+    ${
+      L.filter((l) => l.date >= weekAgo)
+        .map((l) => `<div class="sf-card sf-row" style="padding:12px 16px;margin:8px 0"><span class="sf-flex" style="font-weight:700">${fd(l.date)}</span><b style="color:var(--green-deep)">${l.weight} kg</b><span class="t-muted t-sm">${l.height} cm</span></div>`)
+        .join('') || '<p class="t-muted t-sm">Chưa có dữ liệu cân nặng trong 7 ngày gần nhất.</p>'
+    }
   `;
 }
 
-/* ===== LEADERBOARD & RECORDS TAB (Req 1: Walk Leaderboard + Longest/Farthest Records Clickable!) ===== */
+/* ===== LEADERBOARD & RECORDS TAB ===== */
 function buildRecords() {
   const d = store.data;
   const us = d.users;
@@ -581,16 +622,16 @@ function buildRecords() {
     return mx > 0 ? byU.filter((x) => f(x) === mx) : [];
   };
 
-  // NEW Walk Records (Clickable to view full map & summary!)
   const allWalks = d.walks || [];
   if (allWalks.length) {
     const farthest = [...allWalks].sort((a, b) => (+b.distance || 0) - (+a.distance || 0))[0];
     if (farthest && +farthest.distance > 0) {
       R.push({
         ic: '🗺️',
+        tone: 'emerald',
         t: 'Đi bộ xa nhất (chạm xem bản đồ)',
         v: formatKm(farthest.distance, 2) + ' km',
-        s: `${rcDM(farthest.date)} · ${formatDuration(farthest.duration)} · ${farthest.steps || 0} bước`,
+        s: `${rcS(farthest.date)} · ${formatDuration(farthest.duration)} · ${farthest.steps || 0} bước`,
         who: [getUser(farthest.user_id)],
         d: farthest.date,
         wid: farthest.id,
@@ -600,9 +641,10 @@ function buildRecords() {
     if (longest && +longest.duration > 0) {
       R.push({
         ic: '⏱️',
+        tone: 'teal',
         t: 'Đi bộ lâu nhất (chạm xem bản đồ)',
         v: formatDuration(longest.duration),
-        s: `${rcDM(longest.date)} · ${formatKm(longest.distance, 2)} km · ${longest.calories || 0} calo`,
+        s: `${rcS(longest.date)} · ${formatKm(longest.distance, 2)} km · ${longest.calories || 0} calo`,
         who: [getUser(longest.user_id)],
         d: longest.date,
         wid: longest.id,
@@ -613,34 +655,27 @@ function buildRecords() {
   let h = top((x) => x.st.n);
   if (h.length) {
     const f = [...h].sort((a, b) => a.st.e.localeCompare(b.st.e))[0];
-    R.push({ ic: '🔥', t: 'Chuỗi dài nhất', v: f.st.n + ' ngày', s: rcS(f.st.s) + ' – ' + rcDM(f.st.e), who: h.map((x) => x.u), d: f.st.e });
+    R.push({ ic: '🔥', tone: 'amber', t: 'Chuỗi dài nhất', v: f.st.n + ' ngày', s: rcS(f.st.s) + ' – ' + rcDM(f.st.e), who: h.map((x) => x.u), d: f.st.e });
   }
   h = top((x) => x.bw.n);
   if (h.length) {
     const f = [...h].sort((a, b) => a.bw.m.localeCompare(b.bw.m))[0];
     const sun = wkD(Date.parse(f.bw.m) + 6 * WKD);
-    R.push({ ic: '📅', t: 'Tuần tập nhiều nhất', v: f.bw.n + '/7 buổi', s: 'Tuần ' + rcS(f.bw.m) + ' – ' + rcDM(sun), who: h.map((x) => x.u), d: sun });
+    R.push({ ic: '📅', tone: 'sky', t: 'Tuần tập nhiều nhất', v: f.bw.n + '/7 buổi', s: 'Tuần ' + rcS(f.bw.m) + ' – ' + rcDM(sun), who: h.map((x) => x.u), d: sun });
   }
   h = top((x) => x.days);
-  if (h.length) R.push({ ic: '💪', t: 'Tổng ngày tập nhiều nhất', v: h[0].days + ' ngày', s: 'Tính từ lúc bắt đầu', who: h.map((x) => x.u), d: null });
+  if (h.length) R.push({ ic: '💪', tone: 'emerald', t: 'Tổng ngày tập nhiều nhất', v: h[0].days + ' ngày', s: 'Tính từ lúc bắt đầu', who: h.map((x) => x.u), d: null });
 
   h = top((x) => (x.loss > 0.049 ? x.loss : 0));
   if (h.length) {
     const f = h[0];
-    R.push({
-      ic: '⚖️',
-      t: 'Giảm cân nhiều nhất',
-      v: '−' + f.loss.toFixed(1) + ' kg',
-      s: `${f.a.y.toFixed(1)} → ${f.b.y.toFixed(1)} kg`,
-      who: h.map((x) => x.u),
-      d: wkD(f.b.t),
-    });
+    R.push({ ic: '⚖️', tone: 'teal', t: 'Giảm cân nhiều nhất', v: '−' + f.loss.toFixed(1) + ' kg', s: `${f.a.y.toFixed(1)} → ${f.b.y.toFixed(1)} kg`, who: h.map((x) => x.u), d: wkD(f.b.t) });
   }
 
   const lc = {};
   d.likes.forEach((l) => (lc[l.post_id] = (lc[l.post_id] || 0) + 1));
   const lp = d.posts.filter((p) => lc[p.id]).sort((a, b) => lc[b.id] - lc[a.id] || a.created - b.created)[0];
-  if (lp) R.push({ ic: '❤️', t: 'Bài nhiều tim nhất', v: lc[lp.id] + ' tim', s: rcDM(lp.date) + (lp.title ? ' · ' + lp.title : ''), who: [getUser(lp.user_id)], d: lp.date, pid: lp.id });
+  if (lp) R.push({ ic: '❤️', tone: 'rose', t: 'Bài nhiều tim nhất', v: lc[lp.id] + ' tim', s: rcDM(lp.date) + (lp.title ? ' · ' + lp.title : ''), who: [getUser(lp.user_id)], d: lp.date, pid: lp.id });
 
   const dm = {};
   d.posts.forEach((p) => (dm[p.date] = dm[p.date] || new Set()).add(p.user_id));
@@ -649,7 +684,7 @@ function buildRecords() {
     .reduce((b, dt) => (!b || dm[dt].size > dm[b].size ? dt : b), null);
   if (bd) {
     const cnt = dm[bd].size;
-    R.push({ ic: '🎉', t: 'Ngày đông vui nhất', v: cnt === us.length && cnt > 1 ? 'Cả nhóm' : cnt + ' người', s: rcDM(bd) + ' · cùng tập', who: [...dm[bd]].map(getUser), d: bd });
+    R.push({ ic: '🎉', tone: 'amber', t: 'Ngày đông vui nhất', v: cnt === us.length && cnt > 1 ? 'Cả nhóm' : cnt + ' người', s: rcDM(bd) + ' · cùng tập', who: [...dm[bd]].map(getUser), d: bd });
   }
   return R;
 }
@@ -669,13 +704,13 @@ function renderRankTab() {
       ? R.map((r) => {
           const nm = r.who.length === 1 ? r.who[0].name : r.who.length <= 3 ? r.who.map((u) => u.name).join(', ') : r.who.length + ' người';
           const clickAttr = r.wid ? `data-open-walk="${r.wid}"` : r.pid ? `data-lb-post="${r.pid}" data-lb-idx="0"` : '';
-          return `<div class="card rc ${clickAttr ? 'clickable' : ''}" ${clickAttr}>
-            <div class="ri">${r.ic}</div>
-            <div class="t"><small>${r.t}${isNew(r.d) ? '<em>MỚI</em>' : ''}</small><b>${esc(r.v)}</b><span class="s">${esc(r.s)}</span></div>
-            <div class="rh"><div class="ra">${r.who.slice(0, 3).map((u) => avatarHtml(u, 32)).join('')}</div><span>${esc(nm)}</span></div>
+          return `<div class="rc-card ${clickAttr ? 'clickable' : ''}" ${clickAttr}>
+            <div class="sf-ico ${r.tone || 'emerald'}">${r.ic}</div>
+            <div class="rc-mid"><small>${r.t}${isNew(r.d) ? '<em>MỚI</em>' : ''}</small><b>${esc(r.v)}</b><span class="rc-sub">${esc(r.s)}</span></div>
+            <div class="rc-who"><div class="rc-avs">${r.who.slice(0, 3).map((u) => avatarHtml(u, 30)).join('')}</div><span>${esc(nm)}</span></div>
           </div>`;
         }).join('')
-      : '<p class="m sm">Chưa có kỷ lục nào. Hãy bắt đầu tập hoặc đi bộ GPS ngay!</p>';
+      : '<div class="sf-card t-muted t-sm" style="text-align:center;padding:24px">Chưa có kỷ lục nào. Hãy bắt đầu tập hoặc đi bộ GPS ngay!</div>';
   } else if (S.rk === 'walk') {
     const ws = [...(d.walks || [])].sort((a, b) => (S.rkWalkMode === 'dist' ? (+b.distance || 0) - (+a.distance || 0) : (+b.duration || 0) - (+a.duration || 0)));
     bodyHtml = `
@@ -683,27 +718,27 @@ function renderRankTab() {
         <button class="${S.rkWalkMode === 'dist' ? 'on' : ''}" id="rkw-dist">Xa nhất (km)</button>
         <button class="${S.rkWalkMode === 'dur' ? 'on' : ''}" id="rkw-dur">Lâu nhất (thời gian)</button>
       </div>
-      <p class="m xs" style="margin:4px 0 10px">Chạm vào từng buổi đi bộ để xem bản đồ lộ trình &amp; thống kê chi tiết.</p>
+      <p class="t-muted t-xs" style="margin:4px 0 10px">Chạm vào từng dòng để xem bản đồ lộ trình &amp; thống kê buổi đi bộ.</p>
       ${
         ws.length
           ? ws
               .map((w, i) => {
                 const u = getUser(w.user_id);
-                return `<div class="card rk clickable${i === 0 ? ' top' : ''}" data-open-walk="${w.id}">
-                  <div class="n">${['🥇', '🥈', '🥉'][i] || i + 1}</div>
+                return `<div class="rk-card clickable${i === 0 ? ' top' : ''}" data-open-walk="${w.id}">
+                  <div class="rk-num">${['🥇', '🥈', '🥉'][i] || i + 1}</div>
                   ${avatarHtml(u, 40)}
-                  <div class="t">
+                  <div class="rk-mid">
                     <b>${esc(u.name)} · ${esc(w.activity || 'Walk')}</b>
-                    <span class="s">${w.date.split('-').reverse().join('/')} · ${w.steps || 0} bước · ${w.calories || 0} calo</span>
+                    <span class="rk-sub">${w.date.slice(8)}/${w.date.slice(5, 7)} · ${w.steps || 0} bước · ${w.calories || 0} calo</span>
                   </div>
-                  <div class="v">
+                  <div class="rk-val">
                     ${S.rkWalkMode === 'dist' ? formatKm(w.distance, 2) + ' km' : formatDuration(w.duration)}
                     <small>${S.rkWalkMode === 'dist' ? formatDuration(w.duration) : formatKm(w.distance, 2) + ' km'}</small>
                   </div>
                 </div>`;
               })
               .join('')
-          : '<div class="card m" style="text-align:center;padding:24px">Chưa có buổi đi bộ GPS nào. Vào tab Đi bộ để ghi buổi đầu tiên!</div>'
+          : '<div class="sf-card t-muted t-sm" style="text-align:center;padding:24px">Chưa có buổi đi bộ GPS nào. Vào tab Đi bộ để bắt đầu!</div>'
       }
     `;
   } else {
@@ -717,11 +752,11 @@ function renderRankTab() {
       e.r = rk0;
     });
     bodyHtml = L.map(
-      (e) => `<div class="card rk${e.r === 1 ? ' top' : ''}">
-        <div class="n">${['🥇', '🥈', '🥉'][e.r - 1] || e.r}</div>
+      (e) => `<div class="rk-card${e.r === 1 ? ' top' : ''}">
+        <div class="rk-num">${['🥇', '🥈', '🥉'][e.r - 1] || e.r}</div>
         ${avatarHtml(e.u, 40)}
-        <div class="t"><b>${esc(e.u.name)}</b><span class="s">Hiện tại 🔥 ${e.cur} · Dài nhất ${e.best} · ${e.days} ngày</span></div>
-        <div class="v">${S.rk === 'streak' ? e.best : e.days}</div>
+        <div class="rk-mid"><b>${esc(e.u.name)}</b><span class="rk-sub">Hiện tại 🔥 ${e.cur} · Dài nhất ${e.best} · ${e.days} ngày</span></div>
+        <div class="rk-val">${S.rk === 'streak' ? e.best : e.days}</div>
       </div>`
     ).join('');
   }
@@ -739,28 +774,27 @@ function renderRankTab() {
   `;
 }
 
-/* ===== PROFILE TAB & SUBPAGES (Groups, Drive Auto-Sync, Storage, OTA Update, Album, Wrapped, Video) ===== */
+/* ===== PROFILE TAB & SUBPAGES (Screenshot 3 Clean Pastel Icon Rows!) ===== */
 function renderProfileTab() {
   const d = store.data;
   if (S.sub === 'album') {
     const ps = d.posts.filter((p) => p.user_id === d.me).sort((a, b) => b.date.localeCompare(a.date) || b.created - a.created);
     const totalImgs = ps.reduce((s, p) => s + parseImgs(p).length, 0);
     return `
-      <div class="sbh"><button id="sub-back">‹</button><h2>Album của bạn</h2></div>
-      <p class="m sm" style="margin:0 0 12px">${ps.length} bài · ${totalImgs} ảnh</p>
+      <div class="sub-hd"><button id="sub-back">‹</button><h2>Album ảnh (${totalImgs})</h2></div>
       ${
         ps.length
           ? `<div class="alg pg">${ps
               .map((p) => {
                 const a = parseImgs(p);
-                return `<div class="alt" data-lb-post="${p.id}" data-lb-idx="0"><img loading="lazy" src="${esc(getCachedMediaUrlSync(a[0], true))}">${
+                return `<div class="alt" data-lb-post="${p.id}" data-lb-idx="0"><img loading="lazy" referrerpolicy="no-referrer" src="${esc(a[0])}">${
                   a.length > 1
                     ? '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="#fff" stroke-width="2"><rect x="8" y="3" width="13" height="13" rx="3"/><path d="M5 8v9a3 3 0 0 0 3 3h9"/></svg>'
                     : ''
                 }</div>`;
               })
               .join('')}</div>`
-          : '<p class="m">Bạn chưa đăng ảnh nào.</p>'
+          : '<div class="sf-card t-muted t-sm" style="text-align:center;padding:24px">Bạn chưa đăng ảnh nào.</div>'
       }
     `;
   }
@@ -772,11 +806,11 @@ function renderProfileTab() {
     for (let k = 1; k <= mk; k++) {
       const s = rel - 7 * WKD - k * 7 * WKD;
       const st = wkStat(d, d.me, s);
-      tiles += `<div class="wlt wc${k % 6}" data-open-wrapped="${k}"><span class="bd">${BADGE(26)}</span><b>${st.sess}/7</b><small>buổi tập</small><i>${wkDM(s)} – ${wkDM(s + 6 * WKD)}</i></div>`;
+      tiles += `<div class="wlt wc${k % 4}" data-open-wrapped="${k}"><span class="bd">${BADGE(26)}</span><b>${st.sess}/7</b><small>buổi tập</small><i>${wkDM(s)} – ${wkDM(s + 6 * WKD)}</i></div>`;
     }
     return `
-      <div class="sbh"><button id="sub-back">‹</button><h2>Wrapped cũ</h2></div>
-      ${tiles ? `<p class="m sm">Chạm một tuần để xem lại thẻ tổng kết</p><div class="alg pg">${tiles}</div>` : '<p class="m sm">Chưa có Wrapped cũ. Wrapped mới được tạo mỗi sáng thứ 2 hàng tuần.</p>'}
+      <div class="sub-hd"><button id="sub-back">‹</button><h2>Wrapped cũ</h2></div>
+      ${tiles ? `<p class="t-muted t-sm" style="margin:0 0 12px">Chạm vào một tuần để xem lại thẻ tổng kết</p><div class="alg" style="gap:8px">${tiles}</div>` : '<div class="sf-card t-muted t-sm" style="text-align:center;padding:24px">Chưa có Wrapped cũ. Wrapped mới được tạo mỗi sáng thứ 2 hàng tuần.</div>'}
     `;
   }
 
@@ -785,67 +819,61 @@ function renderProfileTab() {
     const totKm = ws.reduce((s, w) => s + (+w.distance || 0), 0);
     const totSteps = ws.reduce((s, w) => s + (+w.steps || 0), 0);
     return `
-      <div class="sbh"><button id="sub-back">‹</button><h2>Lịch sử đi bộ GPS</h2></div>
-      <div class="card card-glow two" style="text-align:center">
-        <div><b style="font-size:26px">${formatKm(totKm, 2)} km</b><div class="m xs">Tổng quãng đường</div></div>
-        <div><b style="font-size:26px">${totSteps.toLocaleString('vi-VN')}</b><div class="m xs">Tổng số bước</div></div>
+      <div class="sub-hd"><button id="sub-back">‹</button><h2>Lịch sử đi bộ GPS</h2></div>
+      <div class="hero-card" style="padding:18px">
+        <div class="sf-grid-2" style="text-align:center">
+          <div><div style="font-size:28px;font-weight:900">${formatKm(totKm, 2)} km</div><div style="font-size:12px;opacity:.85">Tổng quãng đường</div></div>
+          <div><div style="font-size:28px;font-weight:900">${totSteps.toLocaleString('vi-VN')}</div><div style="font-size:12px;opacity:.85">Tổng số bước</div></div>
+        </div>
       </div>
-      ${ws.length ? ws.map(renderWalkMiniCard).join('') : '<p class="m sm">Chưa có buổi đi bộ GPS nào.</p>'}
+      ${ws.length ? ws.map(renderWalkMiniCard).join('') : '<div class="sf-card t-muted t-sm" style="text-align:center;padding:24px">Chưa có buổi đi bộ GPS nào.</div>'}
     `;
   }
 
   if (S.sub === 'groups') {
     const grps = d.groups || [];
-    const syncUrl = getSyncUrl();
     return `
-      <div class="sbh"><button id="sub-back">‹</button><h2>Nhóm ShareFit</h2></div>
-      <p class="m sm" style="margin:0 0 12px">Tạo nhóm để nhận mã mời, hoặc nhập mã nhóm của bạn bè để cùng xem bài đăng, chuỗi tập, kỷ lục, bản đồ đi bộ &amp; thống kê cân nặng của nhau.</p>
+      <div class="sub-hd"><button id="sub-back">‹</button><h2>Nhóm ShareFit</h2></div>
+      <p class="t-muted t-sm" style="margin:0 0 12px">Tạo nhóm lấy mã mời 6 ký tự hoặc nhập mã của bạn bè để cùng xem bài đăng, chuỗi tập, kỷ lục, bản đồ đi bộ &amp; biểu đồ cân nặng của nhau.</p>
 
-      <div class="card">
-        <b>Tạo nhóm mới</b>
-        <input id="grp-new-name" maxlength="40" placeholder="VD: Hội chạy bộ sáng" style="margin-top:8px">
-        <button class="p w" id="btn-create-grp">Tạo nhóm &amp; lấy mã mời</button>
+      <div class="sf-card">
+        <label class="fld-lbl">Tạo nhóm mới</label>
+        <input id="grp-new-name" maxlength="40" placeholder="VD: Hội chạy bộ công viên">
+        <button class="btn-primary btn-full" id="btn-create-grp">Tạo nhóm &amp; lấy mã mời</button>
       </div>
 
-      <div class="card">
-        <b>Tham gia bằng mã nhóm</b>
-        <input id="grp-join-code" maxlength="10" placeholder="Nhập mã 6 ký tự (VD: SF7K9X)" style="margin-top:8px;text-transform:uppercase;letter-spacing:0.1em">
-        <button class="w" id="btn-join-grp">Tham gia nhóm</button>
+      <div class="sf-card">
+        <label class="fld-lbl">Tham gia bằng mã nhóm</label>
+        <input id="grp-join-code" maxlength="10" placeholder="Nhập mã 6 ký tự (VD: SF7K9X)" style="text-transform:uppercase;letter-spacing:0.1em">
+        <button class="btn-soft btn-full" id="btn-join-grp">Tham gia nhóm</button>
       </div>
 
       <h3>Không gian của bạn</h3>
-      <div class="card row" style="cursor:pointer;${!d.activeGroupId ? 'border-color:var(--ac)' : ''}" data-switch-grp="">
-        <div class="f"><b>👤 Chế độ Cá nhân</b><div class="m xs">Chỉ hiển thị dữ liệu của riêng bạn</div></div>
-        <span class="m sm">${!d.activeGroupId ? '✓ Đang dùng' : 'Chọn'}</span>
+      <div class="sf-link-row" style="${!d.activeGroupId ? 'border-color:var(--green);background:var(--surface-tint)' : ''}" data-switch-grp="">
+        <div class="sf-ico emerald">👤</div>
+        <div class="sf-row-mid"><b>Chế độ Cá nhân</b><span>Chỉ hiển thị dữ liệu của riêng bạn</span></div>
+        <div class="sf-row-end">${!d.activeGroupId ? '✓ Đang dùng' : 'Chọn ›'}</div>
       </div>
+
       ${grps
         .map(
-          (g) => `<div class="card" style="${d.activeGroupId === g.id ? 'border-color:var(--ac)' : ''}">
-            <div class="row">
-              <div class="f" data-switch-grp="${g.id}" style="cursor:pointer">
-                <b>👥 ${esc(g.name)}</b>
-                <div class="m xs">${g.member_count || 1} thành viên ${g.localOnly ? '· (Chưa kết nối máy chủ nhóm)' : ''}</div>
+          (g) => `<div class="sf-card" style="${d.activeGroupId === g.id ? 'border-color:var(--green)' : ''}">
+            <div class="sf-row">
+              <div class="sf-ico teal">👥</div>
+              <div class="sf-flex" data-switch-grp="${g.id}" style="cursor:pointer">
+                <b>${esc(g.name)}</b>
+                <div class="t-muted t-xs">${g.member_count || 1} thành viên</div>
               </div>
-              <button style="padding:6px 12px;font-size:12px" data-switch-grp="${g.id}">${d.activeGroupId === g.id ? '✓ Đang xem' : 'Chuyển tới'}</button>
+              <button class="${d.activeGroupId === g.id ? 'btn-primary' : 'btn-soft'}" style="padding:7px 12px;font-size:12px" data-switch-grp="${g.id}">${d.activeGroupId === g.id ? '✓ Đang xem' : 'Chuyển tới'}</button>
             </div>
             <div class="code-box">
-              <div><div class="m xs">Mã mời nhóm</div><code>${esc(g.code)}</code></div>
-              <button style="padding:8px 12px;font-size:12.5px" data-copy-code="${esc(g.code)}">Sao chép mã</button>
+              <div><div class="t-muted t-xs">Mã mời nhóm</div><code>${esc(g.code)}</code></div>
+              <button class="btn-soft" style="padding:8px 12px;font-size:12px" data-copy-code="${esc(g.code)}">Sao chép</button>
             </div>
-            <button class="dng w" style="padding:9px;font-size:12.5px;margin-top:6px" data-leave-grp="${g.id}">Rời nhóm</button>
+            <button class="btn-danger btn-full" style="padding:9px;font-size:12.5px" data-leave-grp="${g.id}">Rời nhóm</button>
           </div>`
         )
         .join('')}
-
-      <div class="card" style="margin-top:16px">
-        <b>Máy chủ đồng bộ Nhóm &amp; Google Drive</b>
-        <p class="m xs" style="margin:6px 0 10px">Để bạn bè khác điện thoại tham gia mã nhóm theo thời gian thực &amp; đăng nhập Google Drive, dán URL ShareFit Sync Server (Cloudflare Worker trong repo).</p>
-        <input id="cfg-sync-url" placeholder="https://sharefit-sync.xxx.workers.dev" value="${esc(syncUrl)}" style="margin-bottom:8px">
-        <div class="two">
-          <button class="p" id="btn-save-sync">Lưu máy chủ</button>
-          <button id="btn-google-signin" ${syncUrl ? '' : 'disabled'}>Đăng nhập Google</button>
-        </div>
-      </div>
     `;
   }
 
@@ -853,114 +881,128 @@ function renderProfileTab() {
   const myPosts = d.posts.filter((p) => p.user_id === d.me);
   const myWalks = (d.walks || []).filter((w) => w.user_id === d.me);
   const fr = buildVideoPlan(d, S.vr);
-  const st = S.storageStats;
   const lastDrive = localStorage.getItem('sf_drive_last_sync');
 
   return `
     ${topBarHtml()}
-    <h2>Hồ sơ</h2>
-    <div class="card row">
-      ${avatarHtml(u, 64)}
-      <div class="f">
-        <label>Ảnh đại diện (kéo &amp; thu phóng)</label>
-        <input type="file" id="av-file" accept="image/*" style="margin:4px 0 6px;padding:8px">
-        ${u.avatar ? '<button id="btn-del-av" style="padding:6px 12px;font-size:12px">Xoá ảnh đại diện</button>' : ''}
+    <div class="hero-card" style="padding:20px">
+      <div class="sf-row">
+        ${avatarHtml(u, 64)}
+        <div class="sf-flex">
+          <div style="font-size:20px;font-weight:900">${esc(u.name)}</div>
+          <div style="font-size:12px;opacity:.88;margin-top:2px">Google Drive: ${hasValidDriveToken() ? 'Đã kết nối ✓' : 'Cần làm mới ↻'}</div>
+          <div style="display:flex;gap:8px;margin-top:10px">
+            <label for="av-file" style="background:rgba(255,255,255,0.22);color:#fff;padding:6px 12px;border-radius:999px;font-size:12px;font-weight:700;cursor:pointer">Đổi ảnh đại diện</label>
+            ${u.avatar ? '<button id="btn-del-av" style="background:rgba(0,0,0,0.18);border:0;color:#fff;padding:6px 11px;border-radius:999px;font-size:12px">Xoá ảnh</button>' : ''}
+          </div>
+          <input type="file" id="av-file" accept="image/*" hidden>
+        </div>
       </div>
     </div>
 
-    <div class="card">
-      <label>Tên hiển thị</label>
-      <div class="row">
+    <div class="sf-card">
+      <label class="fld-lbl">Tên hiển thị</label>
+      <div class="sf-row">
         <input id="prof-name" value="${esc(u.name)}" maxlength="30" style="margin:0">
-        <button class="p" id="btn-save-name">Lưu</button>
+        <button class="btn-primary" id="btn-save-name">Lưu</button>
       </div>
     </div>
 
-    <div class="card lnk" id="go-groups"><b>👥 Nhóm ShareFit (Tạo / Nhập mã)</b><span class="m sm">${(d.groups || []).length} nhóm ›</span></div>
-    <div class="card lnk" id="go-walkhist"><b>🗺️ Lịch sử đi bộ GPS</b><span class="m sm">${myWalks.length} buổi ›</span></div>
-    <div class="card lnk" id="go-album"><b>🖼️ Album ảnh</b><span class="m sm">${myPosts.length} bài ›</span></div>
-    <div class="card lnk" id="go-wlist"><b>🏅 Wrapped cũ</b><span class="m sm">${wkData(d, 0).maxK} tuần ›</span></div>
+    <div class="sf-link-row" id="go-groups">
+      <div class="sf-ico emerald">👥</div>
+      <div class="sf-row-mid"><b>Nhóm ShareFit</b><span>Tạo nhóm lấy mã hoặc nhập mã tham gia</span></div>
+      <div class="sf-row-end">${(d.groups || []).length} nhóm ›</div>
+    </div>
 
-    <div class="card">
-      <b>💾 Bộ nhớ ứng dụng (Siêu nhẹ)</b>
-      <p class="m xs" style="margin:6px 0 8px">Ảnh đăng lên được nén WebP tối ưu và lưu thẳng trong app giúp mở siêu nhanh &amp; tiết kiệm dung lượng.</p>
-      <div class="two" style="background:var(--bg-elev);border-radius:14px;padding:10px;text-align:center">
-        <div><b>${st ? formatBytes(st.totalBytes) : '...'}</b><div class="m xs">Tổng dung lượng</div></div>
-        <div><b>${st ? st.mediaCount : 0} ảnh</b><div class="m xs">Lưu trong máy</div></div>
+    <div class="sf-link-row" id="go-walkhist">
+      <div class="sf-ico teal">🗺️</div>
+      <div class="sf-row-mid"><b>Lịch sử đi bộ GPS</b><span>Bản đồ lộ trình &amp; thống kê chi tiết</span></div>
+      <div class="sf-row-end">${myWalks.length} buổi ›</div>
+    </div>
+
+    <div class="sf-link-row" id="go-album">
+      <div class="sf-ico sky">🖼️</div>
+      <div class="sf-row-mid"><b>Album ảnh</b><span>Toàn bộ ảnh bài tập lưu trên Google Drive</span></div>
+      <div class="sf-row-end">${myPosts.length} bài ›</div>
+    </div>
+
+    <div class="sf-link-row" id="go-wlist">
+      <div class="sf-ico amber">🏅</div>
+      <div class="sf-row-mid"><b>Wrapped cũ</b><span>Xem lại tổng kết các tuần trước</span></div>
+      <div class="sf-row-end">${wkData(d, 0).maxK} tuần ›</div>
+    </div>
+
+    <div class="sf-card">
+      <div class="sf-row" style="margin-bottom:8px">
+        <div class="sf-ico emerald">☁️</div>
+        <div class="sf-flex">
+          <b>Lưu trữ Google Drive</b>
+          <div class="t-muted t-xs">Thư mục "ShareFit Data"${lastDrive ? ' · ' + new Date(+lastDrive).toLocaleTimeString('vi-VN') : ''}</div>
+        </div>
+      </div>
+      <p class="t-muted t-xs" style="margin:0 0 12px">Mọi ảnh &amp; dữ liệu được lưu trực tiếp lên Google Drive của bạn (không chiếm dung lượng máy). Xoá bài sẽ tự động xoá ảnh trên Drive.</p>
+      <div class="sf-grid-2">
+        <button class="btn-soft" id="btn-drive-refresh">Làm mới Drive</button>
+        <button class="btn-soft" id="btn-drive-restore">Khôi phục từ Drive</button>
       </div>
     </div>
 
-    <div class="card">
-      <b>☁️ Đồng bộ tự động Google Drive</b>
-      <p class="m xs" style="margin:6px 0 10px">Tự động tạo thư mục "ShareFit Data" trên Google Drive của bạn. Thêm hoặc xoá ảnh/bài sẽ tự động thêm &amp; xoá trên Drive.</p>
-      <div class="m xs" style="margin-bottom:10px">Trạng thái: <b style="color:${isDriveConnected() ? 'var(--green)' : 'var(--mu)'}">${
-        isDriveConnected() ? (hasValidDriveToken() ? 'Đã kết nối & tự động đồng bộ' : 'Đã bật (cần làm mới phiên)') : 'Chưa kết nối'
-      }</b>${lastDrive ? ' · ' + new Date(+lastDrive).toLocaleString('vi-VN') : ''}</div>
-      <div class="two">
-        <button class="p" id="btn-drive-connect">${isDriveConnected() ? 'Kết nối lại Drive' : 'Kết nối Drive'}</button>
-        <button id="btn-drive-backup">Đồng bộ ngay</button>
-      </div>
-      <button class="w" style="margin-top:8px" id="btn-drive-restore">Khôi phục từ Google Drive</button>
-      <div id="drive-st" class="m xs" style="margin-top:8px"></div>
-    </div>
-
-    <div class="card">
+    <div class="sf-card">
       <b>🎬 Video quá trình tập</b>
-      <p class="m xs" style="margin:6px 0 10px">Ghép ảnh các ngày tập thành video ngắn kèm ngày tháng &amp; cân nặng chạy theo.</p>
+      <p class="t-muted t-xs" style="margin:5px 0 10px">Ghép ảnh các ngày tập thành video ngắn kèm ngày &amp; cân nặng.</p>
       <div class="ctb" style="margin:0 0 8px">
         <button class="${S.vr === 7 ? 'on' : ''}" data-vr="7">7 ngày</button>
         <button class="${S.vr === 30 ? 'on' : ''}" data-vr="30">30 ngày</button>
         <button class="${S.vr === 0 ? 'on' : ''}" data-vr="0">Tất cả</button>
       </div>
-      <div class="m xs" style="margin-bottom:8px">${fr.length} ngày có ảnh${fr.length < 2 ? ' (cần tối thiểu 2 ngày)' : ''}</div>
-      <button class="p w" id="btn-gen-vid" ${fr.length < 2 ? 'disabled' : ''}>Tạo video quá trình</button>
-      <div id="vid-st" class="m xs" style="margin-top:6px"></div>
+      <div class="t-muted t-xs" style="margin-bottom:8px">${fr.length} ngày có ảnh${fr.length < 2 ? ' (cần tối thiểu 2 ngày)' : ''}</div>
+      <button class="btn-primary btn-full" id="btn-gen-vid" ${fr.length < 2 ? 'disabled' : ''}>Tạo video quá trình</button>
+      <div id="vid-st" class="t-muted t-xs" style="margin-top:6px"></div>
     </div>
 
-    <div class="card">
+    <div class="sf-card">
       <b>🚀 Cập nhật ứng dụng (OTA)</b>
-      <p class="m xs" style="margin:6px 0 10px">Phiên bản hiện tại: <b style="color:var(--tx)">v${esc(S.installedVersion)}</b>${getGithubRepo() ? ' · ' + esc(getGithubRepo()) : ''}. Cập nhật trực tiếp ngay trong app, không lưu rác file APK.</p>
-      <button class="w ${S.pendingUpdate ? 'p' : ''}" id="btn-check-upd">${S.pendingUpdate ? `Cập nhật ngay lên v${esc(S.pendingUpdate.version)}` : 'Kiểm tra phiên bản mới'}</button>
+      <p class="t-muted t-xs" style="margin:5px 0 10px">Phiên bản hiện tại: <b>v${esc(S.installedVersion)}</b>${getGithubRepo() ? ' · ' + esc(getGithubRepo()) : ''}. Tự cập nhật trực tiếp trong app, không tạo rác file APK.</p>
+      <button class="btn-full ${S.pendingUpdate ? 'btn-primary' : 'btn-soft'}" id="btn-check-upd">${S.pendingUpdate ? `Cập nhật ngay lên v${esc(S.pendingUpdate.version)}` : 'Kiểm tra phiên bản mới'}</button>
     </div>
 
-    <button class="w dng" style="margin-top:16px" id="btn-reset-all">Xoá toàn bộ dữ liệu trên máy</button>
+    <button class="btn-full" style="margin-top:8px" id="btn-logout">Đăng xuất Google</button>
+    <button class="btn-full btn-danger" style="margin-top:12px" id="btn-del-acc">Xoá tài khoản &amp; ảnh trên Drive</button>
   `;
 }
 
-/* ===== UPDATE AVAILABLE MODAL (Requirement 6) ===== */
+/* ===== UPDATE MODAL ===== */
 function openUpdateModal(info) {
   const o = document.createElement('div');
   o.className = 'ov';
   o.innerHTML = `<div class="cb">
-    <div style="display:flex;align-items:center;gap:10px;margin-bottom:10px">
-      <img src="./icon-192.png" style="width:42px;height:42px;border-radius:12px">
+    <div class="sf-row" style="margin-bottom:12px">
+      <img src="./icon-192.png" style="width:44px;height:44px;border-radius:14px">
       <div>
         <b style="font-size:17px">Có phiên bản mới v${esc(info.version)}</b>
-        <div class="m xs">Hiện tại: v${esc(info.currentVersion || S.installedVersion)}</div>
+        <div class="t-muted t-xs">Hiện tại: v${esc(info.currentVersion || S.installedVersion)}</div>
       </div>
     </div>
-    <div style="background:var(--bg-elev);border-radius:14px;padding:12px;font-size:13px;white-space:pre-wrap;margin-bottom:12px;max-height:160px;overflow-y:auto">${esc(info.notes || 'Cập nhật tính năng mới & tối ưu hiệu năng.')}</div>
-    <div style="background:rgba(255,159,67,0.1);border:1px solid rgba(255,159,67,0.3);border-radius:14px;padding:10px 12px;font-size:12px;color:#ffd29d;line-height:1.45;margin-bottom:14px">
-      <b>Lưu ý khi bỏ qua:</b> Nếu bạn chọn <b>Bỏ qua</b>, bạn vẫn có thể sử dụng app và chia sẻ với mọi người trong nhóm bình thường, nhưng các nội dung liên quan đến tính năng mới do thành viên khác đăng sẽ <b>không được hiển thị</b> cho đến khi bạn cập nhật.
+    <div style="background:var(--surface-soft);border-radius:14px;padding:12px;font-size:13px;white-space:pre-wrap;margin-bottom:12px;max-height:150px;overflow-y:auto">${esc(info.notes || 'Cập nhật giao diện & tính năng mới.')}</div>
+    <div style="background:#fffbeb;border:1px solid #fde68a;border-radius:14px;padding:10px 12px;font-size:12px;color:#92400e;line-height:1.45;margin-bottom:14px">
+      <b>Lưu ý khi bỏ qua:</b> Bạn vẫn có thể sử dụng app và chia sẻ với nhóm bình thường, nhưng các bài đăng hoặc dữ liệu thuộc tính năng mới từ thành viên khác sẽ <b>không được hiển thị</b> cho đến khi bạn cập nhật.
     </div>
     <div id="upd-prog-wrap" style="display:none">
       <div class="prog-bar"><div id="upd-bar"></div></div>
-      <div id="upd-msg" class="m xs" style="text-align:center;margin-bottom:10px">Đang chuẩn bị...</div>
+      <div id="upd-msg" class="t-muted t-xs" style="text-align:center;margin-bottom:10px">Đang tải...</div>
     </div>
-    <div class="two" id="upd-btns">
+    <div class="sf-grid-2" id="upd-btns">
       <button id="upd-skip">Bỏ qua</button>
-      <button class="p" id="upd-now">Cập nhật ngay</button>
+      <button class="btn-primary" id="upd-now">Cập nhật ngay</button>
     </div>
   </div>`;
-
-  const close = () => o.remove();
-  pushOverlay('upd', close);
+  pushOverlay('upd', () => o.remove());
   document.body.appendChild(o);
 
   o.querySelector('#upd-skip').onclick = () => {
     skipUpdateVersion(info.version);
     backOverlay('upd');
-    toast('Đã bỏ qua bản cập nhật này. Bạn vẫn dùng app & nhóm bình thường.');
+    toast('Đã bỏ qua bản cập nhật này.');
   };
   o.querySelector('#upd-now').onclick = async () => {
     o.querySelector('#upd-btns').style.display = 'none';
@@ -989,28 +1031,28 @@ function openEditPostModal(id) {
   o.className = 'ov';
   o.innerHTML = `<div class="cb">
     <h3 style="margin:0 0 12px">Sửa bài đăng</h3>
-    <label>Ảnh (tối đa 10)</label>
-    <div id="ep" class="ep"></div>
+    <label class="fld-lbl">Ảnh (tối đa 10)</label>
+    <div id="ep" class="ep-grid"></div>
     <input id="ef" type="file" accept="image/*" multiple hidden>
-    <label>Tiêu đề</label>
+    <label class="fld-lbl">Tiêu đề</label>
     <input id="et" maxlength="80" value="${esc(p.title || '')}">
-    <label>Ghi chú</label>
+    <label class="fld-lbl">Ghi chú</label>
     <textarea id="en" rows="3" maxlength="500">${esc(p.note || '')}</textarea>
-    <div class="two">
-      <div><label>Cân nặng (kg)</label><input id="ew" type="number" step="0.1" value="${p.weight || ''}"></div>
-      <div><label>Chiều cao (cm)</label><input id="eh" type="number" step="0.1" value="${p.height || ''}"></div>
+    <div class="sf-grid-2">
+      <div><label class="fld-lbl">Cân nặng (kg)</label><input id="ew" type="number" step="0.1" value="${p.weight || ''}"></div>
+      <div><label class="fld-lbl">Chiều cao (cm)</label><input id="eh" type="number" step="0.1" value="${p.height || ''}"></div>
     </div>
-    <p id="es" class="m xs"></p>
-    <div class="two"><button id="ep-no">Huỷ</button><button class="p" id="ep-ok">Lưu thay đổi</button></div>
+    <p id="es" class="t-muted t-xs"></p>
+    <div class="sf-grid-2"><button id="ep-no">Huỷ</button><button class="btn-primary" id="ep-ok">Lưu thay đổi</button></div>
   </div>`;
   document.body.appendChild(o);
   pushOverlay('ep', () => o.remove());
 
   const drawImgs = () => {
     o.querySelector('#ep').innerHTML =
-      keep.map((u, i) => `<div class="et"><img src="${esc(getCachedMediaUrlSync(u, true))}"><button data-k="${i}">×</button></div>`).join('') +
-      add.map((f, i) => `<div class="et"><img src="${URL.createObjectURL(f)}"><button data-a="${i}">×</button></div>`).join('') +
-      (keep.length + add.length < 10 ? `<label class="et ad" for="ef">+</label>` : '');
+      keep.map((u, i) => `<div class="ep-thumb"><img referrerpolicy="no-referrer" src="${esc(u)}"><button data-k="${i}">×</button></div>`).join('') +
+      add.map((f, i) => `<div class="ep-thumb"><img src="${URL.createObjectURL(f)}"><button data-a="${i}">×</button></div>`).join('') +
+      (keep.length + add.length < 10 ? `<label class="ep-thumb add-more" for="ef">+</label>` : '');
   };
   o.querySelector('#ep').onclick = (e) => {
     const b = e.target.closest('button');
@@ -1044,9 +1086,9 @@ function openEditPostModal(id) {
       );
       backOverlay('ep');
       render(true);
-      toast('Đã cập nhật bài đăng!');
+      toast('Đã cập nhật bài đăng & Drive!');
     } catch (err) {
-      es.textContent = 'Lỗi: ' + (err.message || err);
+      if (!handleDriveError(err)) es.textContent = 'Lỗi: ' + (err.message || err);
       btn.disabled = false;
     }
   };
@@ -1063,33 +1105,35 @@ function bottomNavHtml() {
     { id: 'rank', label: 'Xếp hạng', icon: IC.rank },
   ];
   return `<nav class="bnav">${items
-    .map((t) => {
-      const active = S.tab === t.id ? (t.id === 'walk' ? ' walk-on' : ' on') : '';
-      return `<button class="${t.cls || ''}${active}" data-nav="${t.id}">${ic(t.icon, t.cls ? 24 : 21)}${t.label ? `<span>${t.label}</span>` : ''}</button>`;
-    })
+    .map((t) => `<button class="${t.cls || ''}${S.tab === t.id && !t.cls ? ' on' : ''}" data-nav="${t.id}">${ic(t.icon, t.cls ? 24 : 20)}${t.label ? `<span>${t.label}</span>` : ''}</button>`)
     .join('')}</nav>`;
 }
 
-/* ===== RENDER & EVENT BINDING ===== */
+/* ===== MAIN RENDER ===== */
 function render(keepScroll = false) {
   const A = $('#app');
+
+  if (!store.isLoggedIn()) {
+    unmountLiveWalkMap();
+    document.body.classList.remove('walk-mode');
+    A.classList.remove('full-bleed');
+    A.innerHTML = renderLoginScreen();
+    $('#btn-google-login')?.addEventListener('click', () => triggerGoogleLogin());
+    return;
+  }
+
+  if (S.loading && !store.data.me) {
+    A.innerHTML = `<div style="min-height:80vh;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:12px">
+      <img src="./icon-192.png" style="width:68px;height:68px;border-radius:20px">
+      <div class="t-muted t-sm">Đang đồng bộ dữ liệu ShareFit...</div>
+    </div>`;
+    return;
+  }
+
   const isWalk = S.tab === 'walk';
   document.body.classList.toggle('walk-mode', isWalk);
   A.classList.toggle('full-bleed', isWalk);
-
   if (!isWalk) unmountLiveWalkMap();
-
-  if (!store.data.me) {
-    A.innerHTML = renderOnboarding();
-    $('#ob-start')?.addEventListener('click', async () => {
-      const nm = $('#ob-name').value.trim() || 'Bạn';
-      await store.createLocalProfile(nm, $('#ob-gender').value);
-      render();
-      toast('Chào mừng đến với ShareFit!');
-    });
-    $('#ob-google')?.addEventListener('click', () => triggerGoogleAuth());
-    return;
-  }
 
   let viewHtml = '';
   if (S.tab === 'cal') viewHtml = renderCalTab();
@@ -1102,7 +1146,6 @@ function render(keepScroll = false) {
   A.innerHTML = viewHtml + bottomNavHtml();
   if (!keepScroll && !isWalk) window.scrollTo(0, 0);
 
-  // Common bindings
   document.querySelectorAll('[data-nav]').forEach((b) =>
     b.addEventListener('click', () => {
       S.tab = b.dataset.nav;
@@ -1113,7 +1156,6 @@ function render(keepScroll = false) {
   $('#btn-go-me')?.addEventListener('click', () => {
     S.tab = 'me';
     S.sub = null;
-    refreshStorageStats();
     render();
   });
   $('#btn-grp-switch')?.addEventListener('click', () => {
@@ -1126,7 +1168,6 @@ function render(keepScroll = false) {
     render();
   });
 
-  // Walk opens from anywhere (Calendar, Leaderboard, Records, Walk History)
   document.querySelectorAll('[data-open-walk]').forEach((el) =>
     el.addEventListener('click', () => {
       const w = (store.data.walks || []).find((x) => String(x.id) === String(el.dataset.openWalk));
@@ -1145,7 +1186,6 @@ function render(keepScroll = false) {
     return;
   }
 
-  // Tab-specific bindings
   if (S.tab === 'cal') bindCalEvents();
   else if (S.tab === 'add') bindAddEvents();
   else if (S.tab === 'body') bindBodyEvents();
@@ -1218,10 +1258,14 @@ function bindCalEvents() {
   document.querySelectorAll('[data-edit-post]').forEach((b) => b.addEventListener('click', () => openEditPostModal(+b.dataset.editPost)));
   document.querySelectorAll('[data-del-post]').forEach((b) =>
     b.addEventListener('click', async () => {
-      if (!confirm('Xoá bài đăng này? Ảnh trong máy & trên Google Drive cũng sẽ được xoá.')) return;
-      await store.deletePost(+b.dataset.delPost);
-      render(true);
-      toast('Đã xoá bài đăng!');
+      if (!confirm('Xoá bài đăng này? Ảnh trên Google Drive cũng sẽ được tự động xoá.')) return;
+      try {
+        await store.deletePost(+b.dataset.delPost);
+        render(true);
+        toast('Đã xoá bài & ảnh trên Drive!');
+      } catch (e) {
+        alert(e.message || e);
+      }
     })
   );
 }
@@ -1266,23 +1310,15 @@ function bindAddEvents() {
       S.mon = new Date(d + 'T00:00');
       S.tab = 'cal';
       render();
-      toast(res.totalSaved > 10240 ? `Đã đăng! Tiết kiệm ${formatBytes(res.totalSaved)} dung lượng.` : 'Đã đăng bài tập thành công!');
+      toast(res.totalSaved > 10240 ? `Đã lưu Drive! Tiết kiệm ${formatBytes(res.totalSaved)}` : 'Đã đăng bài lên Google Drive!');
     } catch (err) {
-      st.textContent = 'Lỗi: ' + (err.message || err);
+      if (!handleDriveError(err)) st.textContent = 'Lỗi: ' + (err.message || err);
       btn.disabled = false;
     }
   });
 }
 
 function bindBodyEvents() {
-  $('#bt-my')?.addEventListener('click', () => {
-    S.bt = 'my';
-    render(true);
-  });
-  $('#bt-fr')?.addEventListener('click', () => {
-    S.bt = 'fr';
-    render(true);
-  });
   $('#met-w')?.addEventListener('click', () => {
     S.met = 'w';
     render(true);
@@ -1295,12 +1331,12 @@ function bindBodyEvents() {
     try {
       await store.saveBody({ weight: +$('#bw').value, height: +$('#bh').value, gender: $('#bg').value });
       render(true);
-      toast('Đã lưu chỉ số cơ thể hôm nay!');
+      toast('Đã lưu chỉ số cơ thể!');
     } catch (e) {
       alert(e.message || e);
     }
   });
-  if (S.bt === 'fr') bindChartEvents(S, ctx);
+  bindChartEvents(S, ctx);
 }
 
 function bindRankEvents() {
@@ -1358,24 +1394,18 @@ function bindProfileEvents() {
           await navigator.clipboard.writeText(b.dataset.copyCode);
           toast('Đã sao chép mã nhóm: ' + b.dataset.copyCode);
         } catch (e) {
-          alert('Mã nhóm của bạn: ' + b.dataset.copyCode);
+          alert('Mã nhóm: ' + b.dataset.copyCode);
         }
       })
     );
     document.querySelectorAll('[data-leave-grp]').forEach((b) =>
       b.addEventListener('click', async () => {
-        if (!confirm('Bạn chắc chắn muốn rời nhóm này?')) return;
+        if (!confirm('Rời khỏi nhóm này?')) return;
         await store.leaveGroup(+b.dataset.leaveGrp);
         render(true);
         toast('Đã rời nhóm');
       })
     );
-    $('#btn-save-sync')?.addEventListener('click', () => {
-      setSyncUrl($('#cfg-sync-url').value);
-      render(true);
-      toast('Đã lưu địa chỉ máy chủ đồng bộ!');
-    });
-    $('#btn-google-signin')?.addEventListener('click', () => triggerGoogleAuth());
     return;
   }
 
@@ -1402,10 +1432,13 @@ function bindProfileEvents() {
     const blob = await openAvatarCropper(f);
     e.target.value = '';
     if (blob) {
-      await store.updateProfile({ avatarBlob: blob });
-      refreshStorageStats();
-      render(true);
-      toast('Đã cập nhật ảnh đại diện!');
+      try {
+        await store.updateProfile({ avatarBlob: blob });
+        render(true);
+        toast('Đã lưu ảnh đại diện lên Google Drive!');
+      } catch (err) {
+        if (!handleDriveError(err)) alert(err.message || err);
+      }
     }
   });
   $('#btn-del-av')?.addEventListener('click', async () => {
@@ -1419,34 +1452,14 @@ function bindProfileEvents() {
     toast('Đã lưu tên hiển thị!');
   });
 
-  $('#btn-drive-connect')?.addEventListener('click', async () => {
-    try {
-      await requestDriveReconnect();
-    } catch (e) {
-      alert(e.message || e);
-    }
-  });
-  $('#btn-drive-backup')?.addEventListener('click', async () => {
-    const st = $('#drive-st');
-    try {
-      await fullBackupToDrive(store.data, (m) => (st.textContent = m));
-      render(true);
-    } catch (e) {
-      st.textContent = '';
-      alert(e.message || e);
-    }
-  });
+  $('#btn-drive-refresh')?.addEventListener('click', () => openDriveRefreshFlow().catch((e) => alert(e.message || e)));
   $('#btn-drive-restore')?.addEventListener('click', async () => {
-    const st = $('#drive-st');
     try {
-      const data = await restoreFromDrive((m) => (st.textContent = m));
-      const res = await store.mergeRestoredDriveData(data);
-      refreshStorageStats();
+      const r = await store.restoreFromDriveSnapshot();
       render(true);
-      alert(`Khôi phục thành công!\n• +${res.addedPosts} bài đăng\n• +${res.addedWalks} buổi đi bộ\n• +${res.addedLogs} mốc cân nặng`);
-    } catch (e) {
-      st.textContent = '';
-      alert(e.message || e);
+      alert(`Khôi phục từ Drive xong!\n• +${r.added || 0} bài đăng\n• +${r.walks || 0} buổi đi bộ\n• +${r.logs || 0} mốc cân nặng`);
+    } catch (err) {
+      if (!handleDriveError(err)) alert('Không khôi phục được: ' + (err.message || err));
     }
   });
 
@@ -1479,7 +1492,7 @@ function bindProfileEvents() {
         S.pendingUpdate = info;
         openUpdateModal(info);
       } else {
-        toast(`Bạn đang dùng phiên bản mới nhất (v${S.installedVersion})!`);
+        toast(`Bạn đang dùng bản mới nhất (v${S.installedVersion})!`);
       }
     } catch (err) {
       toast('Không kiểm tra được cập nhật: ' + (err.message || err));
@@ -1487,18 +1500,32 @@ function bindProfileEvents() {
     render(true);
   });
 
-  $('#btn-reset-all')?.addEventListener('click', async () => {
-    if (!confirm('Xoá toàn bộ dữ liệu ShareFit trên thiết bị này? Thao tác này không thể hoàn tác.')) return;
-    await clearAllLocalData();
-    clearDriveAuth();
-    location.reload();
+  $('#btn-logout')?.addEventListener('click', () => {
+    if (!confirm('Đăng xuất khỏi tài khoản Google?')) return;
+    store.logout();
+    S.tab = 'cal';
+    S.sub = null;
+    render();
+  });
+
+  $('#btn-del-acc')?.addEventListener('click', async () => {
+    if (!confirm('Xoá tài khoản vĩnh viễn? Toàn bộ bài đăng, ảnh trên Google Drive, buổi đi bộ và dữ liệu cân nặng sẽ bị xoá.')) return;
+    try {
+      await store.deleteAccount();
+      S.tab = 'cal';
+      S.sub = null;
+      render();
+      toast('Đã xoá tài khoản.');
+    } catch (e) {
+      alert(e.message || e);
+    }
   });
 }
 
-async function triggerGoogleAuth() {
+async function triggerGoogleLogin() {
   const syncUrl = getSyncUrl();
   if (!syncUrl) {
-    alert('Hãy nhập URL Máy chủ đồng bộ (ShareFit Sync Server) trước khi đăng nhập Google.');
+    alert('Chưa cấu hình máy chủ đăng nhập ShareFit Sync.');
     return;
   }
   const url = `${syncUrl}/auth/mobile?mode=login`;
@@ -1509,23 +1536,15 @@ async function triggerGoogleAuth() {
   }
 }
 
-async function refreshStorageStats() {
-  try {
-    S.storageStats = await getStorageStats();
-    if (S.tab === 'me' && !S.sub) render(true);
-  } catch (e) {}
-}
-
 /* ===== BOOTSTRAP ===== */
 async function bootstrap() {
   if (Capacitor.isNativePlatform()) {
     try {
       await StatusBar.setStyle({ style: Style.Dark });
-      await StatusBar.setBackgroundColor({ color: '#060910' });
+      await StatusBar.setBackgroundColor({ color: '#059669' });
     } catch (e) {}
 
-    // Handle Android hardware Back Button cleanly
-    CapApp.addListener('backButton', ({ canGoBack }) => {
+    CapApp.addListener('backButton', () => {
       if (overlayStack.length) {
         backOverlay();
         return;
@@ -1543,7 +1562,6 @@ async function bootstrap() {
       CapApp.exitApp();
     });
 
-    // Handle Deep Link callback from Google Sign-In / Drive OAuth Chrome Custom Tab
     CapApp.addListener('appUrlOpen', async ({ url }) => {
       if (!url || !url.startsWith('sharefit://auth-callback')) return;
       try {
@@ -1556,14 +1574,18 @@ async function bootstrap() {
       const dExp = +(params.get('drive_exp') || 0);
       if (dTok) setDriveAuth(dTok, dExp || Date.now() + 3500 * 1000);
       if (token) {
+        S.loading = true;
+        render();
         try {
-          await store.setCloudSession(token);
+          await store.setSession(token);
+          S.sel = store.data.today || todayVN();
           toast('Đăng nhập Google & kết nối Drive thành công!');
         } catch (e) {
-          alert('Lỗi đồng bộ tài khoản: ' + (e.message || e));
+          alert('Lỗi đồng bộ: ' + (e.message || e));
         }
+        S.loading = false;
       } else if (dTok) {
-        toast('Đã kết nối Google Drive thành công!');
+        toast('Đã làm mới phiên Google Drive!');
       }
       render();
     });
@@ -1572,15 +1594,50 @@ async function bootstrap() {
   const vInfo = await getInstalledVersionInfo();
   S.installedVersion = vInfo.version;
 
-  await store.init();
-  S.sel = store.data.today || todayVN();
-  render();
-  refreshStorageStats();
+  if (import.meta.env.DEV && new URLSearchParams(location.search).get('__qa') === '1') {
+    store.token = 'dev_qa';
+    store.data = {
+      me: 'u1',
+      activeGroupId: null,
+      today: todayVN(),
+      now: Date.now(),
+      groups: [{ id: 1, code: 'SF8K2M', name: 'Hội chạy bộ sáng', member_count: 3 }],
+      users: [{ id: 'u1', name: 'Tombin20', avatar: '', gender: 'Nam' }],
+      posts: [],
+      walks: [{
+        id: 10, user_id: 'u1', date: todayVN(), activity: 'Walk',
+        started: Date.now() - 3600000, duration: 2140, distance: 3.45,
+        steps: 4620, calories: 215, elev_gain: 18, avg_pace: 620,
+        route: JSON.stringify([[21.0285, 105.8542], [21.031, 105.856], [21.033, 105.852]]),
+        note: '', created: Date.now(),
+      }],
+      logs: [
+        { user_id: 'u1', date: '2026-12-18', weight: 68.5, height: 172 },
+        { user_id: 'u1', date: '2026-12-22', weight: 67.9, height: 172 },
+        { user_id: 'u1', date: todayVN(), weight: 67.2, height: 172 },
+      ],
+      likes: [], comments: [], walk_likes: [], walk_comments: [], hidden_new_items: 0,
+    };
+    S.sel = todayVN();
+    render();
+    return;
+  }
 
-  // Confirm OTA bundle booted cleanly (prevents automatic rollback)
+  if (store.isLoggedIn()) {
+    S.loading = true;
+    render();
+    try {
+      await store.pull();
+      S.sel = store.data.today || todayVN();
+    } catch (e) {
+      toast(e.message || 'Không kết nối được máy chủ');
+    }
+    S.loading = false;
+  }
+  render();
+
   confirmBootSuccess();
 
-  // Background check for GitHub Releases update
   setTimeout(async () => {
     try {
       const upd = await checkForUpdate(false);

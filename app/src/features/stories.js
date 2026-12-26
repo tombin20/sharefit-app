@@ -1,5 +1,4 @@
-// 24h Stories Viewer, Multi-Image Lightbox, and Circular Pan/Zoom Avatar Cropper
-import { getCachedMediaUrlSync } from '../storage/db.js';
+// 24h Stories Viewer (.st-media — zero CSS collision!), Lightbox, and Circular Avatar Cropper
 import { store, parseImgs } from '../services/sync.js';
 
 const SEEN = () => {
@@ -74,7 +73,7 @@ export function openStoryViewer(gi, ctx) {
     const grp = G[curG];
     const p = grp.ps[curS];
     const u = ctx.getUser(grp.id);
-    const imgUrl = getCachedMediaUrlSync(parseImgs(p)[0], false);
+    const imgUrl = parseImgs(p)[0] || '';
     markSeen(ctx.data, p.id);
     el = 0;
     last = 0;
@@ -84,14 +83,14 @@ export function openStoryViewer(gi, ctx) {
     const liked = likes.some((l) => l.user_id === ctx.data.me);
 
     o.innerHTML = `<div class="sb">
-      <div class="sm"><img src="${ctx.esc(imgUrl)}"></div>
+      <div class="st-media"><img src="${ctx.esc(imgUrl)}" referrerpolicy="no-referrer"></div>
       <div class="sh"></div>
       <div class="sp">${grp.ps.map((_, i) => `<i><b style="width:${i < curS ? 100 : 0}%"></b></i>`).join('')}</div>
-      <div class="su"><button id="st-x">‹</button>${ctx.avatarHtml(u, 36)}<div class="f"><b>${ctx.esc(u.name)}</b><span>${ago(p.created)}</span></div></div>
-      <div class="sc">${p.title ? `<div class="pt">${ctx.esc(p.title)}</div>` : ''}${p.note ? `<div class="pn" style="color:#fff">${ctx.esc(p.note)}</div>` : ''}</div>
+      <div class="su"><button id="st-x">‹</button>${ctx.avatarHtml(u, 36)}<div class="sf-flex"><b>${ctx.esc(u.name)}</b><span>${ago(p.created)}</span></div></div>
+      <div class="sc">${p.title ? `<div style="font-weight:800;font-size:17px">${ctx.esc(p.title)}</div>` : ''}${p.note ? `<div style="font-size:14px;margin-top:4px">${ctx.esc(p.note)}</div>` : ''}</div>
       <div class="sf">
         <input id="st-ci" maxlength="300" placeholder="Gửi bình luận...">
-        <button class="${liked ? 'on' : ''}" id="st-lk">❤ ${likes.length || ''}</button>
+        <button class="${liked ? 'liked' : ''}" id="st-lk">❤ ${likes.length || ''}</button>
       </div>
     </div>`;
 
@@ -113,11 +112,11 @@ export function openStoryViewer(gi, ctx) {
       const lks = ctx.data.likes.filter((l) => l.post_id === p.id);
       const on = lks.some((l) => l.user_id === ctx.data.me);
       const b = o.querySelector('#st-lk');
-      b.classList.toggle('on', on);
+      b.classList.toggle('liked', on);
       b.textContent = '❤ ' + (lks.length || '');
     };
 
-    const sm = o.querySelector('.sm');
+    const sm = o.querySelector('.st-media');
     let down = null,
       tm = 0;
     sm.onpointerdown = (e) => {
@@ -179,12 +178,11 @@ export function openStoryViewer(gi, ctx) {
     curS = dir > 0 ? firstUnseen(G[n]) : 0;
     show();
   };
-
   show();
 }
 
 export function openLightbox(post, startIdx, ctx) {
-  const imgs = parseImgs(post).map((u) => getCachedMediaUrlSync(u, false)).filter(Boolean);
+  const imgs = parseImgs(post).filter(Boolean);
   if (!imgs.length) return;
   let i = startIdx || 0;
   const o = document.createElement('div');
@@ -199,8 +197,8 @@ export function openLightbox(post, startIdx, ctx) {
   ctx.pushOverlay('lb', cleanup);
 
   const draw = () => {
-    o.innerHTML = `<button class="lx">✕</button><img src="${ctx.esc(imgs[i])}">${
-      imgs.length > 1 ? `<button class="ln l">‹</button><button class="ln r">›</button><span class="cn">${i + 1}/${imgs.length}</span>` : ''
+    o.innerHTML = `<button class="lx">✕</button><img src="${ctx.esc(imgs[i])}" referrerpolicy="no-referrer">${
+      imgs.length > 1 ? `<button class="ln l">‹</button><button class="ln r">›</button><span class="media-count">${i + 1}/${imgs.length}</span>` : ''
     }`;
     o.querySelector('.lx').onclick = () => ctx.backOverlay('lb');
     if (imgs.length > 1) {
@@ -224,14 +222,14 @@ export function openAvatarCropper(file) {
   return new Promise((resolve) => {
     const img = new Image();
     img.onload = () => {
-      const W = 280;
+      const W = 260;
       const o = document.createElement('div');
       o.className = 'ov';
       o.innerHTML = `<div class="cb" style="text-align:center">
-        <b>Kéo để căn chỉnh, trượt để thu phóng</b>
+        <b>Căn chỉnh ảnh đại diện</b>
         <canvas width="${W}" height="${W}"></canvas>
         <input type="range" min="1" max="4" step="0.01" value="1">
-        <div class="row"><button class="f" id="cr-no">Huỷ</button><button class="p f" id="cr-ok">Dùng ảnh này</button></div>
+        <div class="sf-grid-2"><button id="cr-no">Huỷ</button><button class="btn-primary" id="cr-ok">Lưu ảnh</button></div>
       </div>`;
       document.body.appendChild(o);
       const cv = o.querySelector('canvas'),
