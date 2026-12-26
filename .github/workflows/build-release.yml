@@ -85,8 +85,10 @@ jobs:
           VER: ${{ steps.meta.outputs.version }}
           TAG: ${{ steps.meta.outputs.tag }}
           REPO: ${{ github.repository }}
-          NOTES: ${{ github.event.inputs.release_notes || 'ShareFit Big Update: Đo đi bộ GPS bản đồ tối (quãng đường, tốc độ, bước chân, calo, độ cao), lưu ảnh WebP siêu nhẹ trên máy, đồng bộ Google Drive, tạo & tham gia nhóm bằng mã, cập nhật trực tiếp trong app.' }}
+          INPUT_NOTES: ${{ github.event.inputs.release_notes }}
         run: |
+          DEFAULT_NOTES="ShareFit Big Update - GPS Walk Tracker ban do toi, luu anh WebP sieu nhe trong app, dong bo Google Drive, tao va tham gia nhom bang ma, cap nhat OTA truc tiep trong app."
+          export NOTES="${INPUT_NOTES:-$DEFAULT_NOTES}"
           APK_SRC=$(find app/android/app/build/outputs/apk/release -name "*.apk" | head -n 1)
           APK_NAME="ShareFit-v${VER}.apk"
           cp "$APK_SRC" "release-assets/${APK_NAME}"
