@@ -1,0 +1,522 @@
+// Continuous GPS Walk/Workout Tracking Engine
+// Bridges to native Android Foreground Service (WalkTracker plugin) for background tracking
+// + Hardware Step Counter + Speed-Adaptive Stride + MET Calories + Smoothed Elevation Gain
+
+import { Capacitor, registerPlugin } from '@capacitor/core';
+
+export const WalkTrackerNative = registerPlugin('WalkTracker');
+
+const CHECKPOINT_KEY = 'sf_active_walk_v2';
+
+// Haversine distance in km
+export function haversineKm(lat1, lng1, lat2, lng2) {
+  const R = 6371;
+  const toRad = (d) => (d * Math.PI) / 180;
+  const dLat = toRad(lat2 - lat1);
+  const dLng = toRad(lng2 - lng1);
+  const a =
+    Math.sin(dLat / 2) ** 2 +
+    Math.cos(toRad(lat1)) * Math.cos(toRad(lat2)) * Math.sin(dLng / 2) ** 2;
+  return 2 * R * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+}
+
+// Speed-dependent MET for calorie calculation
+function computeMET(activity, speedKmh) {
+  if (activity === 'Cycle') {
+    if (speedKmh < 12) return 4.0;
+    if (speedKmh < 16) return 5.8;
+    if (speedKmh < 20) return 6.8;
+    return 8.5;
+  }
+  if (activity === 'Hike') return speedKmh > 4 ? 6.0 : 4.8;
+  if (activity === 'Run' || speedKmh >= 7.5) {
+    if (speedKmh < 8.5) return 8.3;
+    if (speedKmh < 10.5) return 9.8;
+    return 11.5;
+  }
+  // Walk
+  if (speedKmh < 3.2) return 2.5;
+  if (speedKmh < 4.5) return 3.2;
+  if (speedKmh < 5.6) return 3.8;
+  if (speedKmh < 6.5) return 4.5;
+  return 5.3;
+}
+
+// Speed-adaptive stride length in meters (uses height if available)
+function computeStrideMeters(activity, speedKmh, heightCm = 168) {
+  const hM = Math.max(1.3, Math.min(2.15, (heightCm || 168) / 100));
+  if (activity === 'Cycle') return 0; // Cycling doesn't count steps
+  if (speedKmh >= 7.5 || activity === 'Run') return hM * 0.62;
+  if (speedKmh >= 5.5) return hM * 0.44;
+  if (speedKmh >= 4.0) return hM * 0.415;
+  return hM * 0.39;
+}
+
+// Douglas-Peucker route simplification so even a 3-hour 14km walk is only ~4-8KB
+export function simplifyRoute(points, epsilon = 0.000032) {
+  if (!points || points.length <= 2) return points || [];
+  const sqDist = (p, a, b) => {
+    let x = a[0],
+      y = a[1];
+    let dx = b[0] - x,
+      dy = b[1] - y;
+    if (dx !== 0 || dy !== 0) {
+      const t = ((p[0] - x) * dx + (p[1] - y) * dy) / (dx * dx + dy * dy);
+      if (t > 1) {
+        x = b[0];
+        y = b[1];
+      } else if (t > 0) {
+        x += dx * t;
+        y += dy * t;
+      }
+    }
+    dx = p[0] - x;
+    dy = p[1] - y;
+    return dx * dx + dy * dy;
+  };
+  const epsSq = epsilon * epsilon;
+  const keep = new Uint8Array(points.length);
+  keep[0] = 1;
+  keep[points.length - 1] = 1;
+  const stack = [[0, points.length - 1]];
+  while (stack.length) {
+    const [first, last] = stack.pop();
+    let maxD = 0,
+      idx = -1;
+    for (let i = first + 1; i < last; i++) {
+      const d = sqDist(points[i], points[first], points[last]);
+      if (d > maxD) {
+        maxD = d;
+        idx = i;
+      }
+    }
+    if (maxD > epsSq && idx !== -1) {
+      keep[idx] = 1;
+      stack.push([first, idx], [idx, last]);
+    }
+  }
+  const out = [];
+  for (let i = 0; i < points.length; i++) {
+    if (keep[i]) out.push([+points[i][0].toFixed(5), +points[i][1].toFixed(5)]);
+  }
+  return out;
+}
+
+export function formatDuration(sec) {
+  const s = Math.max(0, Math.floor(sec || 0));
+  const h = Math.floor(s / 3600);
+  const m = Math.floor((s % 3600) / 60);
+  const r = s % 60;
+  if (h > 0) return `${h}:${String(m).padStart(2, '0')}:${String(r).padStart(2, '0')}`;
+  return `${m}:${String(r).padStart(2, '0')}`;
+}
+
+export function formatPace(secPerKm) {
+  if (!secPerKm || !isFinite(secPerKm) || secPerKm <= 0 || secPerKm > 3600) return '--:--';
+  const m = Math.floor(secPerKm / 60);
+  const s = Math.round(secPerKm % 60);
+  if (s === 60) return `${m + 1}:00`;
+  return `${m}:${String(s).padStart(2, '0')}`;
+}
+
+export function formatKm(km, decimals = 2) {
+  const n = Number(km || 0);
+  return n.toFixed(decimals).replace('.', ',');
+}
+
+class WalkEngine {
+  constructor() {
+    this.status = 'idle'; // idle | running | paused
+    this.activity = 'Walk';
+    this.startedAt = 0;
+    this.elapsedSec = 0;
+    this.lastTickMs = 0;
+    this.distanceKm = 0;
+    this.steps = 0;
+    this.hwStepsBase = null;
+    this.hwStepsDelta = 0;
+    this.estSteps = 0;
+    this.calories = 0;
+    this.elevGain = 0;
+    this.speedKmh = 0;
+    this.accuracy = 999;
+    this.heading = 0;
+    this.currentPos = null; // { lat, lng, alt, acc, heading }
+    this.route = []; // [[lat, lng], ...]
+    this.altWindow = [];
+    this.lastRefAlt = null;
+    this.lastPoint = null;
+    this.weightKg = 65;
+    this.heightCm = 168;
+
+    this.listeners = new Set();
+    this.timerId = null;
+    this.watchId = null;
+    this.nativeLocSub = null;
+    this.nativeStepSub = null;
+    this.previewWatchId = null;
+  }
+
+  subscribe(fn) {
+    this.listeners.add(fn);
+    return () => this.listeners.delete(fn);
+  }
+
+  emit() {
+    const snap = this.getSnapshot();
+    this.listeners.forEach((fn) => {
+      try {
+        fn(snap);
+      } catch (e) {}
+    });
+  }
+
+  setUserMetrics(weightKg, heightCm) {
+    if (weightKg > 20 && weightKg < 250) this.weightKg = weightKg;
+    if (heightCm > 100 && heightCm < 240) this.heightCm = heightCm;
+  }
+
+  setActivity(act) {
+    if (this.status === 'idle') {
+      this.activity = act;
+      this.emit();
+    }
+  }
+
+  getSnapshot() {
+    const totalSteps = this.hwStepsDelta > 0 ? this.hwStepsDelta : Math.round(this.estSteps);
+    const avgPace = this.distanceKm >= 0.01 ? this.elapsedSec / this.distanceKm : 0;
+    return {
+      status: this.status,
+      activity: this.activity,
+      startedAt: this.startedAt,
+      elapsedSec: Math.floor(this.elapsedSec),
+      distanceKm: this.distanceKm,
+      steps: totalSteps,
+      calories: Math.round(this.calories),
+      elevGain: Math.round(this.elevGain),
+      speedKmh: this.speedKmh,
+      avgPace,
+      accuracy: this.accuracy,
+      heading: this.heading,
+      currentPos: this.currentPos,
+      route: this.route,
+    };
+  }
+
+  async startPreviewGps() {
+    if (this.status !== 'idle') return;
+    if (Capacitor.isNativePlatform()) {
+      try {
+        const perm = await WalkTrackerNative.requestPermissions();
+        if (!perm?.granted) return;
+        const loc = await WalkTrackerNative.getCurrentPosition();
+        if (loc && loc.lat) {
+          this.currentPos = loc;
+          this.accuracy = loc.accuracy ?? 15;
+          this.heading = loc.bearing ?? 0;
+          this.emit();
+        }
+      } catch (e) {}
+    } else if (navigator.geolocation) {
+      if (this.previewWatchId != null) return;
+      this.previewWatchId = navigator.geolocation.watchPosition(
+        (pos) => {
+          this.currentPos = {
+            lat: pos.coords.latitude,
+            lng: pos.coords.longitude,
+            alt: pos.coords.altitude,
+            accuracy: pos.coords.accuracy,
+          };
+          this.accuracy = pos.coords.accuracy ?? 20;
+          if (pos.coords.heading != null && !isNaN(pos.coords.heading)) this.heading = pos.coords.heading;
+          this.emit();
+        },
+        () => {},
+        { enableHighAccuracy: true, maximumAge: 5000, timeout: 15000 }
+      );
+    }
+  }
+
+  stopPreviewGps() {
+    if (this.previewWatchId != null && navigator.geolocation) {
+      navigator.geolocation.clearWatch(this.previewWatchId);
+      this.previewWatchId = null;
+    }
+  }
+
+  async start(weightKg, heightCm) {
+    this.setUserMetrics(weightKg, heightCm);
+    this.stopPreviewGps();
+
+    this.status = 'running';
+    this.startedAt = Date.now();
+    this.elapsedSec = 0;
+    this.lastTickMs = Date.now();
+    this.distanceKm = 0;
+    this.steps = 0;
+    this.hwStepsBase = null;
+    this.hwStepsDelta = 0;
+    this.estSteps = 0;
+    this.calories = 0;
+    this.elevGain = 0;
+    this.speedKmh = 0;
+    this.route = [];
+    this.altWindow = [];
+    this.lastRefAlt = null;
+    this.lastPoint = null;
+
+    if (this.currentPos) {
+      this.route.push([this.currentPos.lat, this.currentPos.lng]);
+      this.lastPoint = { ...this.currentPos, ts: Date.now() };
+    }
+
+    this.startTimer();
+    await this.attachGps();
+    this.saveCheckpoint();
+    this.emit();
+  }
+
+  pause() {
+    if (this.status !== 'running') return;
+    this.status = 'paused';
+    this.speedKmh = 0;
+    this.lastPoint = null; // Avoid jumping across paused gap
+    this.saveCheckpoint();
+    this.emit();
+  }
+
+  resume() {
+    if (this.status !== 'paused') return;
+    this.status = 'running';
+    this.lastTickMs = Date.now();
+    this.saveCheckpoint();
+    this.emit();
+  }
+
+  async finish() {
+    const snap = this.getSnapshot();
+    const compactRoute = simplifyRoute(this.route);
+    await this.cleanupTracking();
+    this.status = 'idle';
+    localStorage.removeItem(CHECKPOINT_KEY);
+    this.emit();
+    return {
+      activity: snap.activity,
+      started: snap.startedAt || Date.now(),
+      duration: Math.max(1, snap.elapsedSec),
+      distance: Math.round(snap.distanceKm * 1000) / 1000,
+      steps: snap.steps,
+      calories: snap.calories,
+      elev_gain: snap.elevGain,
+      avg_pace: snap.distanceKm >= 0.01 ? Math.round(snap.elapsedSec / snap.distanceKm) : 0,
+      route: compactRoute,
+    };
+  }
+
+  async discard() {
+    await this.cleanupTracking();
+    this.status = 'idle';
+    this.distanceKm = 0;
+    this.elapsedSec = 0;
+    this.route = [];
+    localStorage.removeItem(CHECKPOINT_KEY);
+    this.emit();
+  }
+
+  startTimer() {
+    clearInterval(this.timerId);
+    this.timerId = setInterval(() => {
+      const now = Date.now();
+      if (this.status === 'running') {
+        const dtSec = Math.max(0, (now - this.lastTickMs) / 1000);
+        this.elapsedSec += dtSec;
+        // Basal active burn while moving slowly
+        if (this.speedKmh > 0.8) {
+          const met = computeMET(this.activity, this.speedKmh);
+          this.calories += met * this.weightKg * (dtSec / 3600);
+        }
+        if (Math.floor(this.elapsedSec) % 5 === 0) this.saveCheckpoint();
+        this.emit();
+      }
+      this.lastTickMs = now;
+    }, 1000);
+  }
+
+  async attachGps() {
+    if (Capacitor.isNativePlatform()) {
+      try {
+        await WalkTrackerNative.requestPermissions();
+        this.nativeLocSub = await WalkTrackerNative.addListener('locationUpdate', (loc) => {
+          this.onPoint(loc);
+        });
+        this.nativeStepSub = await WalkTrackerNative.addListener('stepUpdate', (ev) => {
+          if (this.status !== 'running') return;
+          if (typeof ev.steps === 'number') {
+            if (this.hwStepsBase == null) this.hwStepsBase = ev.steps;
+            else if (ev.steps >= this.hwStepsBase) this.hwStepsDelta = ev.steps - this.hwStepsBase;
+          }
+        });
+        await WalkTrackerNative.startTracking({ activity: this.activity });
+        return;
+      } catch (e) {
+        console.warn('Native WalkTracker fallback to web geolocation:', e);
+      }
+    }
+
+    if (navigator.geolocation) {
+      this.watchId = navigator.geolocation.watchPosition(
+        (pos) => {
+          this.onPoint({
+            lat: pos.coords.latitude,
+            lng: pos.coords.longitude,
+            alt: pos.coords.altitude,
+            accuracy: pos.coords.accuracy,
+            speed: pos.coords.speed,
+            bearing: pos.coords.heading,
+            ts: pos.timestamp || Date.now(),
+          });
+        },
+        (err) => console.warn('GPS error:', err),
+        { enableHighAccuracy: true, maximumAge: 1000, timeout: 15000 }
+      );
+    }
+  }
+
+  async cleanupTracking() {
+    clearInterval(this.timerId);
+    this.timerId = null;
+    if (this.watchId != null && navigator.geolocation) {
+      navigator.geolocation.clearWatch(this.watchId);
+      this.watchId = null;
+    }
+    if (this.nativeLocSub) {
+      try {
+        await this.nativeLocSub.remove();
+      } catch (e) {}
+      this.nativeLocSub = null;
+    }
+    if (this.nativeStepSub) {
+      try {
+        await this.nativeStepSub.remove();
+      } catch (e) {}
+      this.nativeStepSub = null;
+    }
+    if (Capacitor.isNativePlatform()) {
+      try {
+        await WalkTrackerNative.stopTracking();
+      } catch (e) {}
+    }
+  }
+
+  onPoint(pt) {
+    if (!pt || typeof pt.lat !== 'number' || typeof pt.lng !== 'number') return;
+    const acc = typeof pt.accuracy === 'number' ? pt.accuracy : 15;
+    this.accuracy = acc;
+    this.currentPos = { lat: pt.lat, lng: pt.lng, alt: pt.alt, accuracy: acc };
+    if (typeof pt.bearing === 'number' && !isNaN(pt.bearing) && pt.bearing >= 0) {
+      this.heading = pt.bearing;
+    }
+
+    if (this.status !== 'running') {
+      this.emit();
+      return;
+    }
+
+    // Filter poor GPS lock
+    if (acc > 38) {
+      this.emit();
+      return;
+    }
+
+    const ts = pt.ts || Date.now();
+    if (!this.lastPoint) {
+      this.lastPoint = { lat: pt.lat, lng: pt.lng, alt: pt.alt, ts };
+      this.route.push([pt.lat, pt.lng]);
+      this.emit();
+      return;
+    }
+
+    const dtSec = Math.max(0.5, (ts - this.lastPoint.ts) / 1000);
+    const dKm = haversineKm(this.lastPoint.lat, this.lastPoint.lng, pt.lat, pt.lng);
+    const dMeters = dKm * 1000;
+
+    // Ignore micro-jitter when standing still (< 2.5m) or impossible GPS teleport (> 45 km/h for walk/run, > 85 km/h for cycle)
+    const instSpeedKmh = (dKm / dtSec) * 3600;
+    const maxAllowedSpeed = this.activity === 'Cycle' ? 85 : 38;
+    if (dMeters < 2.2 || instSpeedKmh > maxAllowedSpeed) {
+      if (dMeters < 1.5 && dtSec > 3) this.speedKmh = 0;
+      this.emit();
+      return;
+    }
+
+    // Valid movement segment
+    this.distanceKm += dKm;
+    const reportedSpeedKmh = typeof pt.speed === 'number' && pt.speed > 0 ? pt.speed * 3.6 : instSpeedKmh;
+    this.speedKmh = reportedSpeedKmh * 0.65 + instSpeedKmh * 0.35;
+
+    // Estimate steps from distance + speed-adaptive stride length
+    const stride = computeStrideMeters(this.activity, this.speedKmh, this.heightCm);
+    if (stride > 0) {
+      this.estSteps += dMeters / stride;
+    }
+
+    // Smoothed elevation gain
+    if (typeof pt.alt === 'number' && isFinite(pt.alt) && pt.alt !== 0) {
+      this.altWindow.push(pt.alt);
+      if (this.altWindow.length > 4) this.altWindow.shift();
+      const avgAlt = this.altWindow.reduce((a, b) => a + b, 0) / this.altWindow.length;
+      if (this.lastRefAlt == null) {
+        this.lastRefAlt = avgAlt;
+      } else {
+        const diff = avgAlt - this.lastRefAlt;
+        if (diff >= 2.2) {
+          this.elevGain += diff;
+          this.lastRefAlt = avgAlt;
+        } else if (diff <= -2.2) {
+          this.lastRefAlt = avgAlt;
+        }
+      }
+    }
+
+    this.route.push([pt.lat, pt.lng]);
+    this.lastPoint = { lat: pt.lat, lng: pt.lng, alt: pt.alt, ts };
+    this.emit();
+  }
+
+  saveCheckpoint() {
+    try {
+      localStorage.setItem(
+        CHECKPOINT_KEY,
+        JSON.stringify({
+          status: this.status,
+          activity: this.activity,
+          startedAt: this.startedAt,
+          elapsedSec: this.elapsedSec,
+          distanceKm: this.distanceKm,
+          estSteps: this.estSteps,
+          hwStepsDelta: this.hwStepsDelta,
+          calories: this.calories,
+          elevGain: this.elevGain,
+          route: simplifyRoute(this.route),
+        })
+      );
+    } catch (e) {}
+  }
+
+  getRecoverableSession() {
+    try {
+      const raw = localStorage.getItem(CHECKPOINT_KEY);
+      if (!raw) return null;
+      const d = JSON.parse(raw);
+      if (d && d.elapsedSec > 10) return d;
+    } catch (e) {}
+    return null;
+  }
+
+  clearRecoverable() {
+    localStorage.removeItem(CHECKPOINT_KEY);
+  }
+}
+
+export const walkEngine = new WalkEngine();

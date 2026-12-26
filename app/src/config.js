@@ -1,0 +1,28 @@
+export const APP_CONFIG = {
+  APP_NAME: 'ShareFit',
+  APP_VERSION: '2.0.0',
+  APP_SCHEMA_VER: 2,
+  NATIVE_VERSION: 1,
+  // Populated automatically when pushed to GitHub (owner/repo)
+  GITHUB_REPO: 'tombin20/sharefit-app',
+  // Optional standalone cloud sync server for multi-device Group Sync & Google Auth bridge
+  DEFAULT_SYNC_URL: '',
+  // Optional Google OAuth Web Client ID for direct Google Drive sync
+  DEFAULT_GOOGLE_CLIENT_ID: '',
+};
+
+export function getSyncUrl() {
+  return (localStorage.getItem('sf_sync_url') || APP_CONFIG.DEFAULT_SYNC_URL || '').replace(/\/+$/, '');
+}
+
+export function setSyncUrl(url) {
+  const clean = String(url || '').trim().replace(/\/+$/, '');
+  if (clean) localStorage.setItem('sf_sync_url', clean);
+  else localStorage.removeItem('sf_sync_url');
+}
+
+export function getGithubRepo() {
+  const saved = localStorage.getItem('sf_github_repo');
+  if (saved) return saved.trim();
+  return APP_CONFIG.GITHUB_REPO && !APP_CONFIG.GITHUB_REPO.includes('__') ? APP_CONFIG.GITHUB_REPO : '';
+}
