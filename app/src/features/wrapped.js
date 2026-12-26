@@ -8,7 +8,7 @@ export const wkDMY = (t) => wkD(t).split('-').reverse().join('/');
 export const wkDM = (t) => wkDMY(t).slice(0, 5);
 
 export const BADGE = (z) =>
-  `<svg viewBox="0 0 64 64" width="${z}" height="${z}"><defs><linearGradient id="bgb" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#10b981"/><stop offset="1" stop-color="#047857"/></linearGradient><linearGradient id="bgg" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#fde68a"/><stop offset="1" stop-color="#f59e0b"/></linearGradient></defs><circle cx="32" cy="32" r="32" fill="url(#bgb)"/><path d="M21 9h9l5 17-8 3z" fill="#34d399"/><path d="M43 9h-9l-5 17 8 3z" fill="#a7f3d0"/><circle cx="32" cy="39" r="15" fill="url(#bgg)"/><path d="M32 31.5l2.2 4.8 5.2.6-3.9 3.5 1.1 5.2-4.6-2.7-4.6 2.7 1.1-5.2-3.9-3.5 5.2-.6z" fill="#fff"/></svg>`;
+  `<svg viewBox="0 0 64 64" width="${z}" height="${z}"><defs><linearGradient id="bgb" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#38bdf8"/><stop offset="1" stop-color="#2563eb"/></linearGradient><linearGradient id="bgg" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#fde68a"/><stop offset="1" stop-color="#f59e0b"/></linearGradient></defs><circle cx="32" cy="32" r="32" fill="url(#bgb)"/><path d="M21 9h9l5 17-8 3z" fill="#60a5fa"/><path d="M43 9h-9l-5 17 8 3z" fill="#bae6fd"/><circle cx="32" cy="39" r="15" fill="url(#bgg)"/><path d="M32 31.5l2.2 4.8 5.2.6-3.9 3.5 1.1 5.2-4.6-2.7-4.6 2.7 1.1-5.2-3.9-3.5 5.2-.6z" fill="#fff"/></svg>`;
 
 export function wkRel() {
   const vn = Date.now() + 7 * 36e5;
@@ -158,19 +158,18 @@ export async function openWrapped(d, k, ctx) {
     const g = cv.getContext('2d');
 
     const bg = g.createLinearGradient(0, 0, 0, H);
-    bg.addColorStop(0, '#059669');
-    bg.addColorStop(0.32, '#047857');
-    bg.addColorStop(0.321, '#f1f6f3');
-    bg.addColorStop(1, '#f1f6f3');
+    bg.addColorStop(0, '#0d2240');
+    bg.addColorStop(0.35, '#080c14');
+    bg.addColorStop(1, '#060910');
     g.fillStyle = bg;
     g.fillRect(0, 0, W, H);
 
     const card = (x, y, w, h, r) => {
       rr(g, x, y, w, h, r);
-      g.fillStyle = '#ffffff';
+      g.fillStyle = '#111826';
       g.fill();
       g.lineWidth = 2;
-      g.strokeStyle = 'rgba(15,39,28,0.08)';
+      g.strokeStyle = 'rgba(56,189,248,0.2)';
       g.stroke();
     };
     const txt = (s, x, y, f, c, al = 'left') => {
@@ -196,22 +195,22 @@ export async function openWrapped(d, k, ctx) {
     txt(D.msg, M, 240, '800 44px', '#ffffff');
 
     card(M, 290, CW, 320, 40);
-    txt('Buổi tập trong tuần', M + 40, 355, '600 30px', '#768e82');
-    txt(`${st.sess}/7`, W - M - 40, 362, '900 58px', '#059669', 'right');
+    txt('Buổi tập trong tuần', M + 40, 355, '600 30px', '#8b9bb4');
+    txt(`${st.sess}/7`, W - M - 40, 362, '900 58px', '#38bdf8', 'right');
     const dl = st.sess - st.prevS;
-    txt(dl > 0 ? `↑ nhiều hơn tuần trước ${dl} buổi` : dl < 0 ? `↓ ít hơn tuần trước ${-dl} buổi` : 'Bằng với tuần trước', M + 40, 400, '700 26px', dl > 0 ? '#059669' : '#768e82');
+    txt(dl > 0 ? `↑ nhiều hơn tuần trước ${dl} buổi` : dl < 0 ? `↓ ít hơn tuần trước ${-dl} buổi` : 'Bằng với tuần trước', M + 40, 400, '700 26px', dl > 0 ? '#34d399' : '#8b9bb4');
     const WKS = ['T2', 'T3', 'T4', 'T5', 'T6', 'T7', 'CN'];
     const cw = (CW - 80) / 7;
     for (let i = 0; i < 7; i++) {
       const cx = M + 40 + cw * (i + 0.5);
       const dk = wkD(D.s + i * WKD);
       const on = st.activeDates.has(dk);
-      txt(WKS[i], cx, 466, '700 26px', i === 6 ? '#e11d48' : i === 5 ? '#059669' : '#768e82', 'center');
+      txt(WKS[i], cx, 466, '700 26px', i === 6 ? '#fb7185' : i === 5 ? '#38bdf8' : '#8b9bb4', 'center');
       g.beginPath();
       g.arc(cx, 536, 42, 0, 7);
-      g.fillStyle = on ? '#10b981' : '#e5efe9';
+      g.fillStyle = on ? '#38bdf8' : '#1b263b';
       g.fill();
-      txt(dk.slice(8), cx, 548, on ? '800 32px' : '600 32px', on ? '#ffffff' : '#5b7065', 'center');
+      txt(dk.slice(8), cx, 548, on ? '800 32px' : '600 32px', on ? '#041222' : '#94a3b8', 'center');
     }
 
     const statsCards = [
@@ -225,19 +224,19 @@ export async function openWrapped(d, k, ctx) {
       const x = M + (idx % 2) * (bw + 24);
       const y = 640 + Math.floor(idx / 2) * 214;
       card(x, y, bw, 190, 36);
-      txt(c[0], x + 36, y + 66, '700 28px', '#768e82');
-      txt(c[1], x + 36, y + 148, '900 60px', '#0f231a');
+      txt(c[0], x + 36, y + 66, '700 28px', '#8b9bb4');
+      txt(c[1], x + 36, y + 148, '900 60px', '#ffffff');
     });
 
     card(M, 1080, CW, 210, 36);
-    txt('Cân nặng tuần này', M + 40, 1148, '700 30px', '#768e82');
+    txt('Cân nặng tuần này', M + 40, 1148, '700 30px', '#8b9bb4');
     const wtTxt =
       st.d != null
         ? `${st.d < -0.049 ? '▼ ' : st.d > 0.049 ? '▲ ' : '= '}${Math.abs(st.d).toFixed(1)} kg (${st.w0.toFixed(1)} → ${st.w1.toFixed(1)} kg)`
         : st.w1 != null
           ? `${st.w1.toFixed(1)} kg`
           : 'Chưa có dữ liệu cân nặng';
-    txt(wtTxt, M + 40, 1228, '800 42px', st.d < -0.049 ? '#059669' : '#0f231a');
+    txt(wtTxt, M + 40, 1228, '800 42px', st.d < -0.049 ? '#34d399' : '#ffffff');
 
     if (ths.length) {
       const sz = (CW - 60) / 4;

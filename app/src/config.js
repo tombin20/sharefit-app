@@ -1,6 +1,6 @@
 export const APP_CONFIG = {
   APP_NAME: 'ShareFit',
-  APP_VERSION: '2.1.0',
+  APP_VERSION: '2.2.0',
   APP_SCHEMA_VER: 2,
   NATIVE_VERSION: 1,
   // Populated automatically when pushed to GitHub (owner/repo)

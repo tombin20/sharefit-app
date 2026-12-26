@@ -1,6 +1,6 @@
 {
   "name": "sharefit-app",
-  "version": "2.1.0",
+  "version": "2.2.0",
   "private": true,
   "type": "module",
   "scripts": {
@@ -16,7 +16,8 @@
     "@capacitor/core": "^6.2.0",
     "@capacitor/haptics": "^6.0.2",
     "@capacitor/status-bar": "^6.0.2",
-    "leaflet": "^1.9.4"
+    "leaflet": "^1.9.4",
+    "maplibre-gl": "^6.23.1"
   },
   "devDependencies": {
     "@capacitor/cli": "^6.2.0",

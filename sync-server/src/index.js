@@ -90,18 +90,18 @@ function mobileAuthHtml(gid, mode) {
 <style>
   *{box-sizing:border-box}
   body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;padding:24px;
-    background:linear-gradient(160deg,#059669 0%,#10b981 48%,#f2f7f4 48.2%,#f2f7f4 100%);
-    color:#0f1f18;font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;text-align:center}
-  .box{max-width:360px;width:100%;background:#fff;border-radius:28px;padding:30px 24px;
-    box-shadow:0 20px 50px rgba(5,150,105,0.18)}
-  img{width:76px;height:76px;border-radius:22px;margin-bottom:14px;box-shadow:0 8px 20px rgba(16,185,129,0.28)}
-  h1{margin:0 0 8px;font-size:23px;font-weight:800;color:#0f1f18}
-  p{margin:0 0 22px;color:#5b7065;font-size:14px;line-height:1.5}
+    background:radial-gradient(600px 400px at 50% 0%,#12284a,#080c14 70%);
+    color:#f1f5f9;font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;text-align:center}
+  .box{max-width:360px;width:100%;background:#111826;border:1px solid rgba(56,189,248,0.24);border-radius:28px;padding:30px 24px;
+    box-shadow:0 20px 50px rgba(0,0,0,0.55)}
+  img{width:76px;height:76px;border-radius:22px;margin-bottom:14px;box-shadow:0 8px 24px rgba(56,189,248,0.3)}
+  h1{margin:0 0 8px;font-size:23px;font-weight:800;color:#ffffff}
+  p{margin:0 0 22px;color:#8b9bb4;font-size:14px;line-height:1.5}
   button{width:100%;padding:15px 18px;border:0;border-radius:16px;font-size:15.5px;font-weight:700;cursor:pointer;
-    background:linear-gradient(135deg,#10b981,#059669);color:#fff;box-shadow:0 10px 24px rgba(16,185,129,0.32)}
+    background:linear-gradient(135deg,#38bdf8,#2563eb);color:#fff;box-shadow:0 10px 26px rgba(56,189,248,0.32)}
   button:disabled{opacity:.6}
-  .err{color:#e11d48;font-size:13px;margin-top:14px;min-height:18px}
-  .note{font-size:12px;color:#7e9187;margin-top:14px;line-height:1.45}
+  .err{color:#fb7185;font-size:13px;margin-top:14px;min-height:18px}
+  .note{font-size:12px;color:#64748b;margin-top:14px;line-height:1.45}
 </style></head><body>
 <div class="box">
   <img src="/icon-192.png" alt="ShareFit">

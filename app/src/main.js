@@ -412,7 +412,7 @@ function renderCalTab() {
 
     ${
       d.hidden_new_items > 0
-        ? `<div class="sf-card" style="background:var(--surface-tint);border-color:rgba(16,185,129,0.35);padding:12px 14px;font-size:13px">✨ Có ${d.hidden_new_items} nội dung từ tính năng mới chưa hiển thị trên bản này. <a href="#" id="inline-upd-link" style="color:var(--green-deep);font-weight:800">Cập nhật ngay</a></div>`
+        ? `<div class="sf-card" style="background:var(--surface-tint);border-color:rgba(56,189,248,0.35);padding:12px 14px;font-size:13px">✨ Có ${d.hidden_new_items} nội dung từ tính năng mới chưa hiển thị trên bản này. <a href="#" id="inline-upd-link" style="color:var(--blue);font-weight:800">Cập nhật ngay</a></div>`
         : ''
     }
 
@@ -469,7 +469,7 @@ function renderAddTab() {
       <button id="pd0" class="${mk ? '' : 'on'}">Hôm nay</button>
       <button id="pd1" class="${mk ? 'on' : ''}" ${haveY ? 'disabled' : ''}>Hôm qua (đăng bù)</button>
     </div>
-    <div class="sf-card t-sm" style="margin-top:0;background:var(--surface-tint);border-color:rgba(16,185,129,0.25)">
+    <div class="sf-card t-sm" style="margin-top:0;background:var(--surface-tint);border-color:rgba(56,189,248,0.28)">
       Đăng cho ngày: <b>${fd(S.pd)}</b>
       <div class="t-xs t-muted" style="margin-top:4px">Ảnh sẽ được nén WebP siêu nhẹ và lưu thẳng lên thư mục <b>ShareFit Data</b> trên Google Drive của bạn (không tốn dung lượng app).</div>
     </div>
@@ -538,7 +538,7 @@ function renderBodyTab() {
         <div class="sub">${l0 ? fd(l0.date) : 'Chưa nhập'}</div>
       </div>
       <div class="prog-stat-card">
-        <div class="lbl">💚 Chỉ số BMI</div>
+        <div class="lbl">💙 Chỉ số BMI</div>
         <div class="val">${bmi}</div>
         <div class="sub">${bmiStatus}${l0 ? ' · ' + l0.height + 'cm' : ''}</div>
       </div>
@@ -565,7 +565,7 @@ function renderBodyTab() {
     <h3>Lịch sử 7 ngày gần nhất</h3>
     ${
       L.filter((l) => l.date >= weekAgo)
-        .map((l) => `<div class="sf-card sf-row" style="padding:12px 16px;margin:8px 0"><span class="sf-flex" style="font-weight:700">${fd(l.date)}</span><b style="color:var(--green-deep)">${l.weight} kg</b><span class="t-muted t-sm">${l.height} cm</span></div>`)
+        .map((l) => `<div class="sf-card sf-row" style="padding:12px 16px;margin:8px 0"><span class="sf-flex" style="font-weight:700">${fd(l.date)}</span><b style="color:var(--blue)">${l.weight} kg</b><span class="t-muted t-sm">${l.height} cm</span></div>`)
         .join('') || '<p class="t-muted t-sm">Chưa có dữ liệu cân nặng trong 7 ngày gần nhất.</p>'
     }
   `;
@@ -849,7 +849,7 @@ function renderProfileTab() {
       </div>
 
       <h3>Không gian của bạn</h3>
-      <div class="sf-link-row" style="${!d.activeGroupId ? 'border-color:var(--green);background:var(--surface-tint)' : ''}" data-switch-grp="">
+      <div class="sf-link-row" style="${!d.activeGroupId ? 'border-color:var(--blue);background:var(--surface-tint)' : ''}" data-switch-grp="">
         <div class="sf-ico emerald">👤</div>
         <div class="sf-row-mid"><b>Chế độ Cá nhân</b><span>Chỉ hiển thị dữ liệu của riêng bạn</span></div>
         <div class="sf-row-end">${!d.activeGroupId ? '✓ Đang dùng' : 'Chọn ›'}</div>
@@ -857,7 +857,7 @@ function renderProfileTab() {
 
       ${grps
         .map(
-          (g) => `<div class="sf-card" style="${d.activeGroupId === g.id ? 'border-color:var(--green)' : ''}">
+          (g) => `<div class="sf-card" style="${d.activeGroupId === g.id ? 'border-color:var(--blue)' : ''}">
             <div class="sf-row">
               <div class="sf-ico teal">👥</div>
               <div class="sf-flex" data-switch-grp="${g.id}" style="cursor:pointer">
@@ -984,7 +984,7 @@ function openUpdateModal(info) {
       </div>
     </div>
     <div style="background:var(--surface-soft);border-radius:14px;padding:12px;font-size:13px;white-space:pre-wrap;margin-bottom:12px;max-height:150px;overflow-y:auto">${esc(info.notes || 'Cập nhật giao diện & tính năng mới.')}</div>
-    <div style="background:#fffbeb;border:1px solid #fde68a;border-radius:14px;padding:10px 12px;font-size:12px;color:#92400e;line-height:1.45;margin-bottom:14px">
+    <div style="background:rgba(251,191,36,0.12);border:1px solid rgba(251,191,36,0.35);border-radius:14px;padding:10px 12px;font-size:12px;color:#fde68a;line-height:1.45;margin-bottom:14px">
       <b>Lưu ý khi bỏ qua:</b> Bạn vẫn có thể sử dụng app và chia sẻ với nhóm bình thường, nhưng các bài đăng hoặc dữ liệu thuộc tính năng mới từ thành viên khác sẽ <b>không được hiển thị</b> cho đến khi bạn cập nhật.
     </div>
     <div id="upd-prog-wrap" style="display:none">
@@ -1541,7 +1541,7 @@ async function bootstrap() {
   if (Capacitor.isNativePlatform()) {
     try {
       await StatusBar.setStyle({ style: Style.Dark });
-      await StatusBar.setBackgroundColor({ color: '#059669' });
+      await StatusBar.setBackgroundColor({ color: '#080c14' });
     } catch (e) {}
 
     CapApp.addListener('backButton', () => {

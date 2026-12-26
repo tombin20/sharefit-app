@@ -1,29 +1,14 @@
-// GPS Live Walk View & Workout Summary — Real Vietnamese Google Maps + Map Mode Switcher
-import L from 'leaflet';
-import 'leaflet/dist/leaflet.css';
+// GPS Live Walk View & Workout Summary — Ultra-Clean POI-Free Vector Map (MapLibre GL + OpenFreeMap)
+// Shows ONLY crisp roads, street names, rivers & parks — ZERO restaurants/cafes/shops clutter, ZERO tile seams!
+
+import * as maplibregl from 'maplibre-gl';
+import 'maplibre-gl/dist/maplibre-gl.css';
 import { walkEngine, formatDuration, formatPace, formatKm } from '../services/walkEngine.js';
 import { store } from '../services/sync.js';
 
-const MAP_STYLES = {
-  street: {
-    label: 'Đường phố',
-    url: 'https://mt{s}.google.com/vt/lyrs=m&hl=vi&x={x}&y={y}&z={z}',
-    subdomains: ['0', '1', '2', '3'],
-    darkFilter: false,
-  },
-  satellite: {
-    label: 'Vệ tinh',
-    url: 'https://mt{s}.google.com/vt/lyrs=y&hl=vi&x={x}&y={y}&z={z}',
-    subdomains: ['0', '1', '2', '3'],
-    darkFilter: false,
-  },
-  dark: {
-    label: 'Chế độ tối',
-    url: 'https://mt{s}.google.com/vt/lyrs=m&hl=vi&x={x}&y={y}&z={z}',
-    subdomains: ['0', '1', '2', '3'],
-    darkFilter: true,
-  },
-};
+try {
+  maplibregl.setWorkerUrl(new URL('./maplibre-worker.mjs', window.location.href).href);
+} catch (e) {}
 
 const ACTIVITIES = [
   { id: 'Walk', label: 'Walk', vi: 'Đi bộ' },
@@ -32,12 +17,70 @@ const ACTIVITIES = [
   { id: 'Cycle', label: 'Cycle', vi: 'Đạp xe' },
 ];
 
-let currentMapMode = localStorage.getItem('sf_map_mode') || 'street';
+let mapStyleCache = {};
+let currentMapTheme = localStorage.getItem('sf_vec_theme') || 'dark'; // dark | light
+
+// Fetch OpenFreeMap vector style, strip ANY business/POI layers, and polish road & river contrast like Screenshot 3!
+async function buildCleanVectorStyle(theme = 'dark') {
+  if (mapStyleCache[theme]) return JSON.parse(JSON.stringify(mapStyleCache[theme]));
+  const url = theme === 'light' ? 'https://tiles.openfreemap.org/styles/positron' : 'https://tiles.openfreemap.org/styles/dark';
+  const style = await (await fetch(url)).json();
+
+  style.layers = (style.layers || []).filter((l) => {
+    const id = (l.id || '').toLowerCase();
+    const sl = (l['source-layer'] || '').toLowerCase();
+    // Explicitly remove any POI, shop, cafe, transit icon, aeroway clutter
+    if (sl === 'poi' || id.includes('poi') || id.includes('shop') || id.includes('park_label')) return false;
+    return true;
+  });
+
+  if (theme === 'dark') {
+    for (const l of style.layers) {
+      const id = l.id || '';
+      if (id === 'background') l.paint = { ...(l.paint || {}), 'background-color': '#141c28' };
+      else if (id === 'water') l.paint = { ...(l.paint || {}), 'fill-color': '#102442' };
+      else if (id === 'waterway') l.paint = { ...(l.paint || {}), 'line-color': '#122b50' };
+      else if (id === 'landuse_park' || id === 'landcover_wood') l.paint = { ...(l.paint || {}), 'fill-color': '#142625' };
+      else if (id === 'landuse_residential') l.paint = { ...(l.paint || {}), 'fill-color': '#162030' };
+      else if (id === 'building') l.paint = { ...(l.paint || {}), 'fill-color': '#1a2538', 'fill-opacity': 0.72 };
+      else if (id === 'highway_path') l.paint = { ...(l.paint || {}), 'line-color': '#27364c', 'line-width': 1.4 };
+      else if (id === 'highway_minor') l.paint = { ...(l.paint || {}), 'line-color': '#32445e' };
+      else if (id === 'highway_major_casing') l.paint = { ...(l.paint || {}), 'line-color': '#1a2538' };
+      else if (id === 'highway_major_inner' || id === 'highway_major_subtle') l.paint = { ...(l.paint || {}), 'line-color': '#42597a' };
+      else if (id === 'highway_motorway_casing') l.paint = { ...(l.paint || {}), 'line-color': '#1b2b44' };
+      else if (id === 'highway_motorway_inner' || id === 'highway_motorway_subtle') l.paint = { ...(l.paint || {}), 'line-color': '#52719c' };
+      else if (id.startsWith('highway_name')) {
+        l.paint = { ...(l.paint || {}), 'text-color': '#dce6f5', 'text-halo-color': '#0e1522', 'text-halo-width': 1.6 };
+      } else if (id === 'water_name') {
+        l.paint = { ...(l.paint || {}), 'text-color': '#6495d6', 'text-halo-color': '#0e1829', 'text-halo-width': 1.4 };
+      } else if (id.startsWith('place_')) {
+        l.paint = { ...(l.paint || {}), 'text-color': '#a8bdd8', 'text-halo-color': '#0e1522', 'text-halo-width': 1.6 };
+      }
+    }
+  }
+
+  mapStyleCache[theme] = style;
+  return JSON.parse(JSON.stringify(style));
+}
+
+function toLngLat(pt) {
+  return [pt[1], pt[0]]; // [lng, lat] for MapLibre
+}
+
+function routeToGeoJSON(routeLatLng) {
+  const coords = (routeLatLng || []).map(toLngLat);
+  return {
+    type: 'Feature',
+    geometry: {
+      type: 'LineString',
+      coordinates: coords.length >= 2 ? coords : coords.length === 1 ? [coords[0], coords[0]] : [],
+    },
+  };
+}
+
 let liveMap = null;
-let liveTileLayer = null;
 let liveMarker = null;
-let livePolyline = null;
-let liveGlowLine = null;
+let liveMarkerEl = null;
 let liveUnsub = null;
 let followUser = true;
 let showExpandedStats = false;
@@ -60,35 +103,43 @@ export function formatWalkDateVN(ts) {
   return `${days[d.getDay()]}, thg ${d.getMonth() + 1} ${d.getDate()} lúc ${hh}:${mm}`;
 }
 
-function applyTileLayer(map, containerEl, mode) {
-  const cfg = MAP_STYLES[mode] || MAP_STYLES.street;
-  if (containerEl) containerEl.classList.toggle('map-dark-filter', !!cfg.darkFilter);
-  return L.tileLayer(cfg.url, {
-    subdomains: cfg.subdomains,
-    maxZoom: 20,
-    attribution: '&copy; Google Maps',
-  }).addTo(map);
+function createUserPuckEl(heading = 0) {
+  const el = document.createElement('div');
+  el.style.cssText = 'position:relative;width:30px;height:30px;display:flex;align-items:center;justify-content:center;';
+  el.innerHTML = `
+    <div style="position:absolute;inset:-5px;border-radius:50%;background:rgba(56,189,248,0.26);"></div>
+    <div style="width:16px;height:16px;border-radius:50%;background:#38bdf8;border:3px solid #fff;box-shadow:0 0 14px #38bdf8;"></div>
+    <div class="puck-arrow" style="position:absolute;top:-5px;width:0;height:0;border-left:5px solid transparent;border-right:5px solid transparent;border-bottom:8px solid #38bdf8;transform-origin:5px 20px;transform:rotate(${Math.round(heading)}deg);"></div>
+  `;
+  return el;
 }
 
-function makeUserPuckIcon(heading = 0) {
-  return L.divIcon({
-    className: 'sf-gps-puck',
-    iconSize: [30, 30],
-    iconAnchor: [15, 15],
-    html: `<div style="position:relative;width:30px;height:30px;display:flex;align-items:center;justify-content:center;">
-      <div style="position:absolute;inset:-4px;border-radius:50%;background:rgba(16,185,129,0.24);"></div>
-      <div style="width:16px;height:16px;border-radius:50%;background:#059669;border:3px solid #fff;box-shadow:0 2px 10px rgba(5,150,105,0.55);"></div>
-      <div style="position:absolute;top:-5px;width:0;height:0;border-left:5px solid transparent;border-right:5px solid transparent;border-bottom:8px solid #059669;transform-origin:5px 20px;transform:rotate(${Math.round(heading)}deg);"></div>
-    </div>`,
+function createPinEl(color) {
+  const el = document.createElement('div');
+  el.style.cssText = `width:15px;height:15px;border-radius:50%;background:${color};border:2.5px solid #fff;box-shadow:0 0 10px ${color};`;
+  return el;
+}
+
+function ensureRouteLayers(map, routeLatLng) {
+  const data = routeToGeoJSON(routeLatLng);
+  if (map.getSource('walk-route')) {
+    map.getSource('walk-route').setData(data);
+    return;
+  }
+  map.addSource('walk-route', { type: 'geojson', data });
+  map.addLayer({
+    id: 'walk-route-glow',
+    type: 'line',
+    source: 'walk-route',
+    layout: { 'line-join': 'round', 'line-cap': 'round' },
+    paint: { 'line-color': '#38bdf8', 'line-width': 12, 'line-opacity': 0.28, 'line-blur': 4 },
   });
-}
-
-function makePinIcon(color) {
-  return L.divIcon({
-    className: 'sf-pin',
-    iconSize: [16, 16],
-    iconAnchor: [8, 8],
-    html: `<div style="width:14px;height:14px;border-radius:50%;background:${color};border:2.5px solid #fff;box-shadow:0 2px 8px rgba(0,0,0,0.35);"></div>`,
+  map.addLayer({
+    id: 'walk-route-line',
+    type: 'line',
+    source: 'walk-route',
+    layout: { 'line-join': 'round', 'line-cap': 'round' },
+    paint: { 'line-color': '#38bdf8', 'line-width': 4.8, 'line-opacity': 0.98 },
   });
 }
 
@@ -119,7 +170,7 @@ export function renderWalkScreenHtml(snap) {
           <button class="map-fab" id="walk-recenter" title="Về vị trí hiện tại">
             <svg viewBox="0 0 24 24" width="20" height="20" fill="currentColor"><path d="M12 2L4.5 20.29l.71.71L12 18l6.79 3 .71-.71z"/></svg>
           </button>
-          <button class="map-fab" id="walk-layer-btn" title="Đổi kiểu bản đồ">
+          <button class="map-fab" id="walk-layer-btn" title="Đổi nền bản đồ Tối / Sáng">
             <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="12 2 2 7 12 12 22 7 12 2"/><polyline points="2 17 12 22 22 17"/><polyline points="2 12 12 17 22 12"/></svg>
           </button>
         </div>
@@ -160,70 +211,71 @@ export function renderWalkScreenHtml(snap) {
   `;
 }
 
-export function mountLiveWalkMap(ctx) {
+export async function mountLiveWalkMap(ctx) {
   unmountLiveWalkMap();
   const el = document.getElementById('live-walk-map');
   if (!el) return;
 
   const snap = walkEngine.getSnapshot();
-  const center = snap.currentPos ? [snap.currentPos.lat, snap.currentPos.lng] : [21.0285, 105.8542];
+  const center = snap.currentPos ? [snap.currentPos.lng, snap.currentPos.lat] : [105.7645, 21.0355];
 
-  liveMap = L.map(el, {
+  let styleObj;
+  try {
+    styleObj = await buildCleanVectorStyle(currentMapTheme);
+  } catch (e) {
+    styleObj = 'https://tiles.openfreemap.org/styles/dark';
+  }
+  if (!document.getElementById('live-walk-map')) return;
+
+  liveMap = new maplibregl.Map({
+    container: el,
+    style: styleObj,
     center,
-    zoom: 16,
-    zoomControl: false,
-    attributionControl: true,
+    zoom: 15.8,
+    attributionControl: { compact: true },
   });
 
-  liveTileLayer = applyTileLayer(liveMap, el, currentMapMode);
-
-  liveGlowLine = L.polyline(snap.route || [], {
-    color: '#10b981',
-    weight: 10,
-    opacity: 0.25,
-    lineCap: 'round',
-    lineJoin: 'round',
-  }).addTo(liveMap);
-
-  livePolyline = L.polyline(snap.route || [], {
-    color: '#059669',
-    weight: 4.5,
-    opacity: 0.98,
-    lineCap: 'round',
-    lineJoin: 'round',
-  }).addTo(liveMap);
-
-  if (snap.currentPos) {
-    liveMarker = L.marker([snap.currentPos.lat, snap.currentPos.lng], {
-      icon: makeUserPuckIcon(snap.heading),
-    }).addTo(liveMap);
-  }
+  liveMap.on('load', () => {
+    if (!liveMap) return;
+    ensureRouteLayers(liveMap, walkEngine.getSnapshot().route);
+    liveMap.resize();
+  });
 
   liveMap.on('dragstart', () => {
     followUser = false;
   });
 
+  if (snap.currentPos) {
+    liveMarkerEl = createUserPuckEl(snap.heading);
+    liveMarker = new maplibregl.Marker({ element: liveMarkerEl }).setLngLat([snap.currentPos.lng, snap.currentPos.lat]).addTo(liveMap);
+  }
+
   document.getElementById('walk-recenter')?.addEventListener('click', () => {
     followUser = true;
     const s = walkEngine.getSnapshot();
-    if (s.currentPos && liveMap) liveMap.setView([s.currentPos.lat, s.currentPos.lng], Math.max(liveMap.getZoom(), 16), { animate: true });
+    if (s.currentPos && liveMap) liveMap.flyTo({ center: [s.currentPos.lng, s.currentPos.lat], zoom: Math.max(liveMap.getZoom(), 16) });
     else walkEngine.startPreviewGps();
   });
 
-  document.getElementById('walk-layer-btn')?.addEventListener('click', () => {
-    const order = ['street', 'satellite', 'dark'];
-    currentMapMode = order[(order.indexOf(currentMapMode) + 1) % order.length];
-    localStorage.setItem('sf_map_mode', currentMapMode);
-    if (liveTileLayer && liveMap) liveMap.removeLayer(liveTileLayer);
-    liveTileLayer = applyTileLayer(liveMap, el, currentMapMode);
-    ctx.toast('Bản đồ: ' + MAP_STYLES[currentMapMode].label);
+  document.getElementById('walk-layer-btn')?.addEventListener('click', async () => {
+    currentMapTheme = currentMapTheme === 'dark' ? 'light' : 'dark';
+    localStorage.setItem('sf_vec_theme', currentMapTheme);
+    if (!liveMap) return;
+    try {
+      const st = await buildCleanVectorStyle(currentMapTheme);
+      liveMap.setStyle(st);
+      liveMap.once('styledata', () => {
+        if (liveMap) ensureRouteLayers(liveMap, walkEngine.getSnapshot().route);
+      });
+      ctx.toast(currentMapTheme === 'dark' ? 'Bản đồ tối giản (Tối)' : 'Bản đồ tối giản (Sáng)');
+    } catch (e) {}
   });
 
   document.getElementById('walk-sheet-toggle')?.addEventListener('click', () => {
     showExpandedStats = !showExpandedStats;
     const ex = document.getElementById('wk-extra');
     if (ex) ex.style.display = showExpandedStats ? '' : 'none';
-    setTimeout(() => liveMap?.invalidateSize(), 60);
+    setTimeout(() => liveMap?.resize(), 60);
   });
 
   document.getElementById('walk-act-pick')?.addEventListener('click', () => {
@@ -295,7 +347,7 @@ export function mountLiveWalkMap(ctx) {
       }
       const ex = document.getElementById('wk-extra');
       if (ex && s.status !== 'idle') ex.style.display = '';
-      setTimeout(() => liveMap?.invalidateSize(), 60);
+      setTimeout(() => liveMap?.resize(), 60);
     }
 
     const dEl = document.getElementById('wk-dist');
@@ -315,23 +367,22 @@ export function mountLiveWalkMap(ctx) {
     if (badge) badge.className = 'gps-badge ' + (s.accuracy <= 15 ? 'strong' : s.accuracy <= 35 ? 'good' : '');
 
     if (liveMap && s.currentPos) {
-      const ll = [s.currentPos.lat, s.currentPos.lng];
+      const lngLat = [s.currentPos.lng, s.currentPos.lat];
       if (!liveMarker) {
-        liveMarker = L.marker(ll, { icon: makeUserPuckIcon(s.heading) }).addTo(liveMap);
-        liveMap.setView(ll, 17, { animate: true });
+        liveMarkerEl = createUserPuckEl(s.heading);
+        liveMarker = new maplibregl.Marker({ element: liveMarkerEl }).setLngLat(lngLat).addTo(liveMap);
+        liveMap.flyTo({ center: lngLat, zoom: 16.5 });
       } else {
-        liveMarker.setLatLng(ll);
-        liveMarker.setIcon(makeUserPuckIcon(s.heading));
+        liveMarker.setLngLat(lngLat);
+        const ar = liveMarkerEl?.querySelector('.puck-arrow');
+        if (ar) ar.style.transform = `rotate(${Math.round(s.heading)}deg)`;
       }
-      if (followUser) liveMap.panTo(ll, { animate: true, duration: 0.4 });
+      if (followUser) liveMap.easeTo({ center: lngLat, duration: 400 });
     }
-    if (livePolyline && s.route) {
-      livePolyline.setLatLngs(s.route);
-      liveGlowLine?.setLatLngs(s.route);
+    if (liveMap && liveMap.isStyleLoaded() && s.route) {
+      ensureRouteLayers(liveMap, s.route);
     }
   });
-
-  setTimeout(() => liveMap?.invalidateSize(), 120);
 }
 
 function bindWalkActionButtons(ctx) {
@@ -375,10 +426,8 @@ export function unmountLiveWalkMap() {
   if (liveMap) {
     liveMap.remove();
     liveMap = null;
-    liveTileLayer = null;
     liveMarker = null;
-    livePolyline = null;
-    liveGlowLine = null;
+    liveMarkerEl = null;
   }
 }
 
@@ -398,7 +447,7 @@ export function closeWalkSummary() {
   }
 }
 
-export function openWalkSummary(walk, ctx) {
+export async function openWalkSummary(walk, ctx) {
   closeWalkSummary();
   const route = parseRoute(walk.route);
   const owner = ctx.getUser(walk.user_id);
@@ -498,7 +547,7 @@ export function openWalkSummary(walk, ctx) {
       <div class="ws-title">${formatKm(walk.distance, 2)}km ${ctx.esc(walk.activity || 'Walk')}</div>
       <div class="ws-date">${formatWalkDateVN(walk.started || walk.created)}</div>
 
-      <div class="ws-sec-title">THỐNG KÊ BUỔI TẬP (SUMMARY)</div>
+      <div class="ws-sec-title">SUMMARY</div>
       <div class="ws-grid">
         <div class="ws-stat"><b>${formatKm(walk.distance, 2)}</b><small>Distance (km)</small></div>
         <div class="ws-stat"><b>${formatDuration(walk.duration)}</b><small>Duration</small></div>
@@ -527,29 +576,39 @@ export function openWalkSummary(walk, ctx) {
 
   ctx.pushOverlay('ws', closeWalkSummary);
 
-  setTimeout(() => {
-    const mapEl = ov.querySelector('#ws-map');
-    if (!mapEl) return;
-    const center = route.length ? route[0] : [21.0285, 105.8542];
-    activeSummaryMap = L.map(mapEl, {
-      center,
-      zoom: 15,
-      zoomControl: false,
-      attributionControl: true,
-    });
-    applyTileLayer(activeSummaryMap, mapEl, currentMapMode);
+  const mapEl = ov.querySelector('#ws-map');
+  if (!mapEl) return;
+  let styleObj;
+  try {
+    styleObj = await buildCleanVectorStyle(currentMapTheme);
+  } catch (e) {
+    styleObj = 'https://tiles.openfreemap.org/styles/dark';
+  }
+  if (!ov.isConnected) return;
 
+  const center = route.length ? toLngLat(route[0]) : [105.7645, 21.0355];
+  activeSummaryMap = new maplibregl.Map({
+    container: mapEl,
+    style: styleObj,
+    center,
+    zoom: 15,
+    attributionControl: { compact: true },
+  });
+
+  activeSummaryMap.on('load', () => {
+    if (!activeSummaryMap) return;
     if (route.length >= 2) {
-      L.polyline(route, { color: '#10b981', weight: 10, opacity: 0.28, lineCap: 'round', lineJoin: 'round' }).addTo(activeSummaryMap);
-      const line = L.polyline(route, { color: '#059669', weight: 4.5, opacity: 0.98, lineCap: 'round', lineJoin: 'round' }).addTo(activeSummaryMap);
-      L.marker(route[0], { icon: makePinIcon('#22c55e') }).addTo(activeSummaryMap);
-      L.marker(route[route.length - 1], { icon: makePinIcon('#e11d48') }).addTo(activeSummaryMap);
-      activeSummaryMap.fitBounds(line.getBounds(), { padding: [34, 34], maxZoom: 17 });
+      ensureRouteLayers(activeSummaryMap, route);
+      new maplibregl.Marker({ element: createPinEl('#34d399') }).setLngLat(toLngLat(route[0])).addTo(activeSummaryMap);
+      new maplibregl.Marker({ element: createPinEl('#fb7185') }).setLngLat(toLngLat(route[route.length - 1])).addTo(activeSummaryMap);
+      const bounds = new maplibregl.LngLatBounds();
+      route.forEach((p) => bounds.extend(toLngLat(p)));
+      activeSummaryMap.fitBounds(bounds, { padding: 40, maxZoom: 17, duration: 0 });
     } else if (route.length === 1) {
-      L.marker(route[0], { icon: makePinIcon('#22c55e') }).addTo(activeSummaryMap);
+      new maplibregl.Marker({ element: createPinEl('#34d399') }).setLngLat(toLngLat(route[0])).addTo(activeSummaryMap);
     }
-    activeSummaryMap.invalidateSize();
-  }, 60);
+    activeSummaryMap.resize();
+  });
 }
 
 function exportWalkCardPng(walk, owner, route) {
@@ -561,13 +620,10 @@ function exportWalkCardPng(walk, owner, route) {
   const g = cv.getContext('2d');
   const F = '"Be Vietnam Pro",system-ui,sans-serif';
 
-  g.fillStyle = '#f1f6f3';
+  g.fillStyle = '#080c14';
   g.fillRect(0, 0, W, H);
-  const gr = g.createLinearGradient(0, 0, W, 620);
-  gr.addColorStop(0, '#10b981');
-  gr.addColorStop(1, '#047857');
-  g.fillStyle = gr;
-  g.fillRect(0, 0, W, 620);
+  g.fillStyle = '#121a28';
+  g.fillRect(48, 48, W - 96, 540);
 
   if (route.length >= 2) {
     const lats = route.map((p) => p[0]),
@@ -578,31 +634,31 @@ function exportWalkCardPng(walk, owner, route) {
       maxLn = Math.max(...lngs);
     const span = Math.max(maxLa - minLa, maxLn - minLn, 0.0005);
     const cx = W / 2,
-      cy = 310,
+      cy = 318,
       scale = 430 / span;
     const midLa = (minLa + maxLa) / 2,
       midLn = (minLn + maxLn) / 2;
     const pts = route.map(([la, ln]) => [cx + (ln - midLn) * scale, cy - (la - midLa) * scale]);
-    g.strokeStyle = 'rgba(255,255,255,0.35)';
+    g.strokeStyle = 'rgba(56,189,248,0.3)';
     g.lineWidth = 22;
     g.lineCap = 'round';
     g.lineJoin = 'round';
     g.beginPath();
     pts.forEach((p, i) => (i ? g.lineTo(p[0], p[1]) : g.moveTo(p[0], p[1])));
     g.stroke();
-    g.strokeStyle = '#ffffff';
+    g.strokeStyle = '#38bdf8';
     g.lineWidth = 10;
     g.beginPath();
     pts.forEach((p, i) => (i ? g.lineTo(p[0], p[1]) : g.moveTo(p[0], p[1])));
     g.stroke();
   }
 
-  g.fillStyle = '#0f231a';
+  g.fillStyle = '#ffffff';
   g.font = '900 48px ' + F;
-  g.fillText(`${formatKm(walk.distance, 2)}km ${walk.activity || 'Walk'}`, 60, 700);
-  g.fillStyle = '#5b7065';
+  g.fillText(`${formatKm(walk.distance, 2)}km ${walk.activity || 'Walk'}`, 60, 680);
+  g.fillStyle = '#8b9bb4';
   g.font = '600 28px ' + F;
-  g.fillText(`${owner?.name || 'ShareFit'} · ${formatWalkDateVN(walk.started || walk.created)}`, 60, 748);
+  g.fillText(`${owner?.name || 'ShareFit'} · ${formatWalkDateVN(walk.started || walk.created)}`, 60, 728);
 
   const avgPace = walk.avg_pace || (walk.distance > 0.01 ? Math.round(walk.duration / walk.distance) : 0);
   const items = [
@@ -617,16 +673,16 @@ function exportWalkCardPng(walk, owner, route) {
     const col = idx % 2,
       row = Math.floor(idx / 2);
     const x = 60 + col * 500,
-      y = 860 + row * 150;
-    g.fillStyle = '#0f231a';
+      y = 850 + row * 150;
+    g.fillStyle = '#ffffff';
     g.font = '900 68px ' + F;
     g.fillText(val, x, y);
-    g.fillStyle = '#5b7065';
+    g.fillStyle = '#8b9bb4';
     g.font = '600 26px ' + F;
     g.fillText(lbl, x, y + 40);
   });
 
-  g.fillStyle = '#059669';
+  g.fillStyle = '#38bdf8';
   g.font = '800 26px ' + F;
   g.fillText('ShareFit · GPS Workout', 60, H - 40);
 

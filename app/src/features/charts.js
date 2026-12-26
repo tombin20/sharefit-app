@@ -1,7 +1,7 @@
 // Emerald Progression Chart (Screenshot 3 style) + 2-Point Compare + PNG Export
 
-const PALETTE = ['#ffffff', '#fde047', '#67e8f9', '#fed7aa', '#fbcfe8', '#bbf7d0'];
-const PALETTE_LIGHT = ['#059669', '#0284c7', '#d97706', '#e11d48', '#7c3aed', '#0d9488'];
+const PALETTE = ['#38bdf8', '#fbbf24', '#34d399', '#f472b6', '#a78bfa', '#fb923c'];
+const PALETTE_LIGHT = ['#38bdf8', '#60a5fa', '#fbbf24', '#34d399', '#f472b6', '#a78bfa'];
 const hsh = (s) => [...String(s)].reduce((a, c) => (a * 31 + c.charCodeAt(0)) >>> 0, 7);
 
 export function userColor(u, onDark = false) {
@@ -354,8 +354,8 @@ export function bindChartEvents(S, ctx) {
       cv.height = SH + 200;
       const g = cv.getContext('2d');
       const gr = g.createLinearGradient(0, 0, cv.width, cv.height);
-      gr.addColorStop(0, '#10b981');
-      gr.addColorStop(1, '#047857');
+      gr.addColorStop(0, '#0b182c');
+      gr.addColorStop(1, '#080c14');
       g.fillStyle = gr;
       g.fillRect(0, 0, cv.width, cv.height);
       g.fillStyle = '#ffffff';
