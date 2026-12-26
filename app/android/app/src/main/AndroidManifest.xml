@@ -49,6 +49,7 @@
         <service
             android:name=".WalkTrackingService"
             android:exported="false"
+            android:stopWithTask="false"
             android:foregroundServiceType="location" />
 
         <provider

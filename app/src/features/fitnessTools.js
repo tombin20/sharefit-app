@@ -29,8 +29,27 @@ export function renderTripleRingsSvg(daysPct, kmPct, waterPct, size = 94) {
   </svg>`;
 }
 
-export function renderWaterCardHtml(waterMl, goalMl) {
+const BOTTLES_KEY = 'sf_water_bottles_v1';
+const DEFAULT_BOTTLES = [
+  { id: 'b250', label: '1 cốc', ml: 250 },
+  { id: 'b500', label: '1 chai', ml: 500 },
+];
+
+export function getWaterBottles() {
+  try {
+    const raw = JSON.parse(localStorage.getItem(BOTTLES_KEY) || 'null');
+    if (Array.isArray(raw) && raw.length) return raw;
+  } catch (e) {}
+  return DEFAULT_BOTTLES.map((b) => ({ ...b }));
+}
+
+export function saveWaterBottles(list) {
+  localStorage.setItem(BOTTLES_KEY, JSON.stringify(list));
+}
+
+export function renderWaterCardHtml(waterMl, goalMl, esc = (s) => String(s ?? '')) {
   const pct = Math.min(100, Math.round((waterMl / Math.max(500, goalMl)) * 100));
+  const bottles = getWaterBottles();
   return `<div class="sf-card water-card">
     <div class="sf-row" style="margin-bottom:10px">
       <div class="sf-ico teal">💧</div>
@@ -41,11 +60,117 @@ export function renderWaterCardHtml(waterMl, goalMl) {
       <button class="btn-ghost" id="btn-water-minus" style="padding:6px 10px;font-size:12px">-250</button>
     </div>
     <div class="prog-bar" style="margin:0 0 12px;height:10px"><div style="width:${pct}%;background:linear-gradient(90deg,#22d3ee,#38bdf8)"></div></div>
-    <div class="sf-grid-2" style="gap:8px">
-      <button class="btn-soft" id="btn-water-250" style="padding:9px;font-size:13px">+ 250 ml (1 cốc)</button>
-      <button class="btn-primary" id="btn-water-500" style="padding:9px;font-size:13px">+ 500 ml (1 chai)</button>
+    <div class="water-bottle-grid">
+      ${bottles
+        .map(
+          (b, idx) => `<button class="${idx === 1 ? 'btn-primary' : 'btn-soft'} water-preset-btn" data-water-add="${b.ml}">
+            <b>+${b.ml} ml</b>
+            <small>${esc(b.label || 'Bình nước')}</small>
+          </button>`
+        )
+        .join('')}
+      <button class="water-custom-btn" id="btn-water-custom">
+        <b>+ Nhập ml</b>
+        <small>Tạo bình riêng</small>
+      </button>
     </div>
   </div>`;
+}
+
+export function openCustomWaterModal(onAddMl, onBottlesChanged, ctx) {
+  const o = document.createElement('div');
+  o.className = 'ov';
+  let mlVal = 700;
+  let labelVal = '';
+
+  const draw = () => {
+    const bottles = getWaterBottles();
+    o.innerHTML = `<div class="cb">
+      <div class="sf-row" style="justify-content:space-between;margin-bottom:10px">
+        <b style="font-size:17px">💧 Nhập lượng nước / Bình riêng</b>
+        <button id="cw-x" style="width:34px;height:34px;padding:0;border-radius:10px">✕</button>
+      </div>
+      <div class="ctb" style="margin:0 0 10px;flex-wrap:wrap">
+        ${[150, 330, 600, 750, 1000]
+          .map((v) => `<button data-cw-q="${v}" class="${mlVal === v ? 'on' : ''}">${v}ml</button>`)
+          .join('')}
+      </div>
+      <div class="sf-grid-2">
+        <div>
+          <label class="fld-lbl">Số ml nước</label>
+          <input id="cw-ml" type="number" min="10" max="5000" step="10" value="${mlVal}" placeholder="VD: 700">
+        </div>
+        <div>
+          <label class="fld-lbl">Tên bình (tuỳ chọn)</label>
+          <input id="cw-lbl" maxlength="18" value="${ctx.esc(labelVal)}" placeholder="VD: Bình gym">
+        </div>
+      </div>
+      <div class="sf-grid-2" style="gap:8px;margin-bottom:14px">
+        <button class="btn-soft" id="cw-once" style="padding:11px 8px;font-size:12.5px">+ Uống 1 lần</button>
+        <button class="btn-primary" id="cw-save-add" style="padding:11px 8px;font-size:12.5px">Lưu bình &amp; Uống</button>
+      </div>
+      <div style="border-top:1px solid var(--line);padding-top:10px">
+        <div class="t-xs t-muted" style="font-weight:700;margin-bottom:6px">Các nút chọn nhanh đang lưu (${bottles.length})</div>
+        <div style="display:flex;flex-wrap:wrap;gap:6px">
+          ${bottles
+            .map(
+              (b) => `<div class="water-chip">
+                <span>${b.ml}ml · ${ctx.esc(b.label)}</span>
+                ${bottles.length > 1 ? `<button data-cw-del="${b.id}" title="Xoá bình này">×</button>` : ''}
+              </div>`
+            )
+            .join('')}
+        </div>
+      </div>
+    </div>`;
+
+    o.querySelector('#cw-x').onclick = () => ctx.backOverlay('cwm');
+    o.querySelectorAll('[data-cw-q]').forEach((b) =>
+      b.addEventListener('click', () => {
+        mlVal = +b.dataset.cwQ;
+        labelVal = o.querySelector('#cw-lbl').value;
+        draw();
+      })
+    );
+    o.querySelector('#cw-once').onclick = async () => {
+      const ml = Math.max(10, Math.min(5000, Math.round(+o.querySelector('#cw-ml').value || 0)));
+      if (!(ml > 0)) return;
+      ctx.backOverlay('cwm');
+      await onAddMl(ml);
+    };
+    o.querySelector('#cw-save-add').onclick = async () => {
+      const ml = Math.max(10, Math.min(5000, Math.round(+o.querySelector('#cw-ml').value || 0)));
+      if (!(ml > 0)) return;
+      const lbl = o.querySelector('#cw-lbl').value.trim() || `Bình ${ml}ml`;
+      const list = getWaterBottles();
+      const exists = list.find((x) => x.ml === ml && x.label.toLowerCase() === lbl.toLowerCase());
+      if (!exists) {
+        list.push({ id: 'b' + Date.now(), label: lbl.slice(0, 18), ml });
+        saveWaterBottles(list.slice(0, 8));
+        onBottlesChanged?.();
+      }
+      ctx.backOverlay('cwm');
+      await onAddMl(ml);
+      ctx.toast(`💧 Đã lưu nút "${lbl} (${ml}ml)" & cộng vào hôm nay!`);
+    };
+    o.querySelectorAll('[data-cw-del]').forEach((b) =>
+      b.addEventListener('click', () => {
+        const next = getWaterBottles().filter((x) => x.id !== b.dataset.cwDel);
+        if (next.length) {
+          saveWaterBottles(next);
+          onBottlesChanged?.();
+          draw();
+        }
+      })
+    );
+  };
+
+  ctx.pushOverlay('cwm', () => o.remove());
+  document.body.appendChild(o);
+  o.onclick = (e) => {
+    if (e.target === o) ctx.backOverlay('cwm');
+  };
+  draw();
 }
 
 export function renderTdeeCardHtml(latestBody, me, goals, macroMode = 'maint') {

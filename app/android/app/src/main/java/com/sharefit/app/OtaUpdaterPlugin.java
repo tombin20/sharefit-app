@@ -98,6 +98,7 @@ public class OtaUpdaterPlugin extends Plugin {
                 sp.edit()
                     .putString(KEY_BUNDLE_PATH, targetDir.getAbsolutePath())
                     .putString(KEY_BUNDLE_VER, version)
+                    .putInt("bundle_native_code", BuildConfig.VERSION_CODE)
                     .putBoolean(KEY_CONFIRMED, false)
                     .putInt(KEY_BOOT_TRIES, 0)
                     .apply();

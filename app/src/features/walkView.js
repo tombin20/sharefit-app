@@ -120,6 +120,7 @@ function routeToGeoJSON(routeLatLng) {
 let liveMap = null;
 let liveMarker = null;
 let liveMarkerEl = null;
+let liveStartMarker = null;
 let liveUnsub = null;
 let followUser = true;
 let showExpandedStats = false;
@@ -161,9 +162,10 @@ function createUserPuckEl(heading = 0) {
   return el;
 }
 
-function createPinEl(color) {
+function createPinEl(color, label = '') {
   const el = document.createElement('div');
-  el.style.cssText = `width:15px;height:15px;border-radius:50%;background:${color};border:2.5px solid #fff;box-shadow:0 0 10px ${color};`;
+  el.style.cssText = `min-width:22px;height:22px;padding:0 5px;border-radius:99px;background:${color};border:2.5px solid #fff;box-shadow:0 0 12px ${color};color:#041222;font-size:10px;font-weight:900;display:flex;align-items:center;justify-content:center;letter-spacing:0.02em;`;
+  el.textContent = label;
   return el;
 }
 
@@ -331,7 +333,13 @@ export async function mountLiveWalkMap(ctx) {
 
   liveMap.on('load', () => {
     if (!liveMap) return;
-    ensureRouteLayers(liveMap, walkEngine.getSnapshot().route);
+    const curSnap = walkEngine.getSnapshot();
+    ensureRouteLayers(liveMap, curSnap.route);
+    if (curSnap.status !== 'idle' && curSnap.route?.length >= 1) {
+      liveStartMarker = new maplibregl.Marker({ element: createPinEl('#34d399', 'Bắt đầu') })
+        .setLngLat(toLngLat(curSnap.route[0]))
+        .addTo(liveMap);
+    }
     liveMap.resize();
   });
 
@@ -494,7 +502,19 @@ export async function mountLiveWalkMap(ctx) {
       }
       if (followUser) liveMap.easeTo({ center: lngLat, duration: 400 });
     }
-    if (liveMap && liveMap.isStyleLoaded() && s.route) ensureRouteLayers(liveMap, s.route);
+    if (liveMap && liveMap.isStyleLoaded() && s.route) {
+      ensureRouteLayers(liveMap, s.route);
+      if (s.status !== 'idle' && s.route.length >= 1) {
+        if (!liveStartMarker) {
+          liveStartMarker = new maplibregl.Marker({ element: createPinEl('#34d399', 'Bắt đầu') })
+            .setLngLat(toLngLat(s.route[0]))
+            .addTo(liveMap);
+        }
+      } else if (liveStartMarker) {
+        liveStartMarker.remove();
+        liveStartMarker = null;
+      }
+    }
   });
 }
 
@@ -544,6 +564,7 @@ export function unmountLiveWalkMap() {
     liveMap = null;
     liveMarker = null;
     liveMarkerEl = null;
+    liveStartMarker = null;
   }
 }
 
@@ -809,11 +830,11 @@ export async function openWalkSummary(walk, ctx) {
     if (!activeSummaryMap) return;
     if (route.length >= 2) {
       ensureRouteLayers(activeSummaryMap, route);
-      new maplibregl.Marker({ element: createPinEl('#34d399') }).setLngLat(toLngLat(route[0])).addTo(activeSummaryMap);
-      new maplibregl.Marker({ element: createPinEl('#fb7185') }).setLngLat(toLngLat(route[route.length - 1])).addTo(activeSummaryMap);
+      new maplibregl.Marker({ element: createPinEl('#34d399', 'Bắt đầu') }).setLngLat(toLngLat(route[0])).addTo(activeSummaryMap);
+      new maplibregl.Marker({ element: createPinEl('#fb7185', 'Kết thúc') }).setLngLat(toLngLat(route[route.length - 1])).addTo(activeSummaryMap);
       const bounds = new maplibregl.LngLatBounds();
       route.forEach((p) => bounds.extend(toLngLat(p)));
-      activeSummaryMap.fitBounds(bounds, { padding: 40, maxZoom: 17, duration: 0 });
+      activeSummaryMap.fitBounds(bounds, { padding: { top: 44, bottom: 72, left: 48, right: 48 }, maxZoom: 17, duration: 0 });
 
       ov.querySelector('#ws-play')?.addEventListener('click', () => {
         cancelAnimationFrame(playbackRaf);

@@ -8,7 +8,7 @@ import { APP_CONFIG, getSyncUrl, getGithubRepo } from './config.js';
 import { formatBytes } from './storage/compress.js';
 import { store, parseImgs, todayVN, yestVN } from './services/sync.js';
 import { hasValidDriveToken, setDriveAuth, openDriveRefreshFlow } from './services/drive.js';
-import { walkEngine, formatDuration, formatKm } from './services/walkEngine.js';
+import { walkEngine, WalkTrackerNative, formatDuration, formatKm } from './services/walkEngine.js';
 import {
   confirmBootSuccess,
   getInstalledVersionInfo,
@@ -46,6 +46,7 @@ import {
   computeWeeklyProgress,
   renderTripleRingsSvg,
   renderWaterCardHtml,
+  openCustomWaterModal,
   renderTdeeCardHtml,
   renderHeatmapHtml,
   openGoalsModal,
@@ -487,7 +488,7 @@ function renderCalTab() {
       <button class="quick-btn" id="q-badges"><span>🏆</span>${unlockedCount}/${myBadges.length}</button>
     </div>
 
-    ${renderWaterCardHtml(wp.waterMl, wp.goals.daily_water || 2000)}
+    ${renderWaterCardHtml(wp.waterMl, wp.goals.daily_water || 2000, esc)}
     ${renderReadinessCardHtml(d.checkins, d.today)}
 
     ${
@@ -1549,8 +1550,17 @@ function bindCalEvents() {
       toast(err.message || 'Lỗi lưu lượng nước');
     }
   };
-  $('#btn-water-250')?.addEventListener('click', () => adjustWater(250));
-  $('#btn-water-500')?.addEventListener('click', () => adjustWater(500));
+  document.querySelectorAll('[data-water-add]').forEach((b) =>
+    b.addEventListener('click', () => adjustWater(+b.dataset.waterAdd || 250))
+  );
+  $('#btn-water-custom')?.addEventListener('click', () => {
+    hapticLight();
+    openCustomWaterModal(
+      (ml) => adjustWater(ml),
+      () => render(true),
+      ctx
+    );
+  });
   $('#btn-water-minus')?.addEventListener('click', () => adjustWater(-250));
 
   $('#open-wrapped-0')?.addEventListener('click', () => openWrapped(store.data, 0, ctx));
@@ -2126,6 +2136,26 @@ async function bootstrap() {
       CapApp.exitApp();
     });
 
+    CapApp.addListener('appStateChange', async ({ isActive }) => {
+      if (isActive && store.isLoggedIn()) {
+        const res = await walkEngine.syncFromNative();
+        if (res.openWalkRequested) {
+          S.tab = 'walk';
+          S.sub = null;
+          render();
+        }
+      }
+    });
+
+    WalkTrackerNative.addListener('openWalkTab', async () => {
+      await walkEngine.syncFromNative();
+      if (store.isLoggedIn()) {
+        S.tab = 'walk';
+        S.sub = null;
+        render();
+      }
+    }).catch(() => {});
+
     CapApp.addListener('appUrlOpen', async ({ url }) => {
       if (!url || !url.startsWith('sharefit://auth-callback')) return;
       try {
@@ -2471,6 +2501,11 @@ async function bootstrap() {
       toast(e.message || 'Không kết nối được máy chủ');
     }
     S.loading = false;
+    const nat = await walkEngine.syncFromNative();
+    if (nat.openWalkRequested || nat.active) {
+      S.tab = 'walk';
+      S.sub = null;
+    }
   }
   render();
 

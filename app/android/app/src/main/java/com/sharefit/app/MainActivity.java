@@ -1,6 +1,7 @@
 package com.sharefit.app;
 
 import android.content.Context;
+import android.content.Intent;
 import android.content.SharedPreferences;
 import android.os.Bundle;
 
@@ -15,6 +16,8 @@ public class MainActivity extends BridgeActivity {
         registerPlugin(OtaUpdaterPlugin.class);
         super.onCreate(savedInstanceState);
 
+        handleWalkIntent(getIntent());
+
         // Always delete any leftover temporary APK file so device storage stays clean
         File leftoverApk = new File(getCacheDir(), "ota_update.apk");
         if (leftoverApk.exists()) {
@@ -23,7 +26,17 @@ public class MainActivity extends BridgeActivity {
 
         // Load active OTA live bundle if installed & healthy (with automatic rollback protection)
         SharedPreferences sp = getSharedPreferences(OtaUpdaterPlugin.PREFS, Context.MODE_PRIVATE);
+        int savedNativeCode = sp.getInt("bundle_native_code", 0);
         String bundlePath = sp.getString(OtaUpdaterPlugin.KEY_BUNDLE_PATH, "");
+        if (bundlePath != null && !bundlePath.isEmpty()) {
+            File dir = new File(bundlePath);
+            if (BuildConfig.VERSION_CODE > savedNativeCode) {
+                // App APK itself was upgraded — clear older OTA bundle so new APK assets take effect!
+                OtaUpdaterPlugin.deleteRecursive(dir);
+                sp.edit().clear().apply();
+                bundlePath = "";
+            }
+        }
         if (bundlePath != null && !bundlePath.isEmpty()) {
             File dir = new File(bundlePath);
             File idx = new File(dir, "index.html");
@@ -42,6 +55,19 @@ public class MainActivity extends BridgeActivity {
                 OtaUpdaterPlugin.deleteRecursive(dir);
                 sp.edit().clear().apply();
             }
+        }
+    }
+
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        handleWalkIntent(intent);
+    }
+
+    private void handleWalkIntent(Intent intent) {
+        if (intent != null && intent.getBooleanExtra("open_walk", false)) {
+            WalkTrackerPlugin.triggerOpenWalkFromNotification();
         }
     }
 }

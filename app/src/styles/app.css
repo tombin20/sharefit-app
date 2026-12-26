@@ -1534,3 +1534,60 @@ nav.bnav button.add {
 }
 .life-stats-grid b { display: block; font-size: 16px; font-weight: 900; color: #fff; }
 .life-stats-grid small { display: block; font-size: 10px; color: #bae6fd; margin-top: 2px; }
+
+/* Custom Water Bottle Presets */
+.water-bottle-grid {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 7px;
+}
+.water-preset-btn,
+.water-custom-btn {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  padding: 8px 4px;
+  border-radius: 14px;
+  line-height: 1.2;
+}
+.water-preset-btn b,
+.water-custom-btn b { font-size: 13px; font-weight: 800; }
+.water-preset-btn small,
+.water-custom-btn small {
+  font-size: 10.5px;
+  opacity: 0.85;
+  margin-top: 2px;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.water-custom-btn {
+  background: #0c121e;
+  border: 1.5px dashed rgba(56, 189, 248, 0.45);
+  color: #bae6fd;
+}
+.water-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 10px;
+  border-radius: 999px;
+  background: #0c121e;
+  border: 1px solid var(--line-strong);
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--ink-2);
+}
+.water-chip button {
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border-radius: 50%;
+  background: rgba(251, 113, 133, 0.16);
+  border: 0;
+  color: var(--rose);
+  font-size: 13px;
+  line-height: 1;
+}

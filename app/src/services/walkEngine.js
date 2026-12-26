@@ -297,6 +297,9 @@ class WalkEngine {
     this.status = 'paused';
     this.speedKmh = 0;
     this.lastPoint = null;
+    if (Capacitor.isNativePlatform()) {
+      WalkTrackerNative.pauseTracking().catch(() => {});
+    }
     this.saveCheckpoint();
     this.emit();
   }
@@ -306,8 +309,81 @@ class WalkEngine {
     this.status = 'running';
     this.stillSeconds = 0;
     this.lastTickMs = Date.now();
+    if (Capacitor.isNativePlatform()) {
+      WalkTrackerNative.resumeTracking().catch(() => {});
+    }
     this.saveCheckpoint();
     this.emit();
+  }
+
+  async syncFromNative() {
+    if (!Capacitor.isNativePlatform()) return { active: false, openWalkRequested: false };
+    try {
+      const s = await WalkTrackerNative.getActiveSession();
+      if (!s || !s.active) return { active: false, openWalkRequested: !!s?.openWalkRequested };
+
+      this.stopPreviewGps();
+      this.activity = s.activity || 'Walk';
+      this.status = s.paused ? 'paused' : 'running';
+      this.startedAt = s.startedAt || Date.now() - (s.elapsedSec || 0) * 1000;
+      this.elapsedSec = Math.max(this.elapsedSec || 0, Number(s.elapsedSec || 0));
+      this.distanceKm = Math.max(this.distanceKm || 0, Number(s.distanceKm || 0));
+      this.elevGain = Math.max(this.elevGain || 0, Number(s.elevGain || 0));
+      this.hwStepsDelta = Math.max(this.hwStepsDelta || 0, Number(s.hwStepsDelta || 0));
+      if (Array.isArray(s.route) && s.route.length >= this.route.length) {
+        this.route = s.route.map((pt) => [Number(pt[0]), Number(pt[1])]);
+        const last = this.route[this.route.length - 1];
+        if (last) {
+          this.currentPos = { lat: last[0], lng: last[1], alt: 0, accuracy: 12 };
+          this.lastPoint = { lat: last[0], lng: last[1], alt: 0, ts: Date.now() };
+        }
+      }
+      // Backfill estimated steps & calories if app was closed while service tracked in background
+      const stride = computeStrideMeters(this.activity, 4.8, this.heightCm);
+      if (stride > 0 && this.distanceKm > 0) {
+        const estFromDist = (this.distanceKm * 1000) / stride;
+        if (estFromDist > this.estSteps) this.estSteps = estFromDist;
+      }
+      const met = computeMET(this.activity, this.elapsedSec > 10 ? (this.distanceKm / (this.elapsedSec / 3600)) : 4.5);
+      const estCal = met * this.weightKg * (this.elapsedSec / 3600);
+      if (estCal > this.calories) this.calories = estCal;
+
+      this.lastTickMs = Date.now();
+      this.startTimer();
+      await this.attachNativeListenersOnly();
+      this.saveCheckpoint();
+      this.emit();
+      return { active: true, openWalkRequested: !!s.openWalkRequested };
+    } catch (e) {
+      return { active: false, openWalkRequested: false };
+    }
+  }
+
+  async attachNativeListenersOnly() {
+    if (!Capacitor.isNativePlatform()) return;
+    if (!this.nativeLocSub) {
+      this.nativeLocSub = await WalkTrackerNative.addListener('locationUpdate', (loc) => this.onPoint(loc));
+    }
+    if (!this.nativeStepSub) {
+      this.nativeStepSub = await WalkTrackerNative.addListener('stepUpdate', (ev) => {
+        if (this.status !== 'running') return;
+        if (typeof ev.steps === 'number') {
+          if (this.hwStepsBase == null) this.hwStepsBase = ev.steps;
+          else if (ev.steps >= this.hwStepsBase) this.hwStepsDelta = ev.steps - this.hwStepsBase;
+        }
+      });
+    }
+    if (!this.nativeStateSub) {
+      this.nativeStateSub = await WalkTrackerNative.addListener('stateUpdate', (ev) => {
+        if (this.status === 'idle') return;
+        this.status = ev.paused ? 'paused' : 'running';
+        if (typeof ev.elapsedSec === 'number' && ev.elapsedSec > this.elapsedSec) this.elapsedSec = ev.elapsedSec;
+        if (typeof ev.distanceKm === 'number' && ev.distanceKm > this.distanceKm) this.distanceKm = ev.distanceKm;
+        this.lastTickMs = Date.now();
+        this.saveCheckpoint();
+        this.emit();
+      });
+    }
   }
 
   async finish() {
@@ -374,15 +450,13 @@ class WalkEngine {
     if (Capacitor.isNativePlatform()) {
       try {
         await WalkTrackerNative.requestPermissions();
-        this.nativeLocSub = await WalkTrackerNative.addListener('locationUpdate', (loc) => this.onPoint(loc));
-        this.nativeStepSub = await WalkTrackerNative.addListener('stepUpdate', (ev) => {
-          if (this.status !== 'running') return;
-          if (typeof ev.steps === 'number') {
-            if (this.hwStepsBase == null) this.hwStepsBase = ev.steps;
-            else if (ev.steps >= this.hwStepsBase) this.hwStepsDelta = ev.steps - this.hwStepsBase;
-          }
+        await this.attachNativeListenersOnly();
+        await WalkTrackerNative.startTracking({
+          activity: this.activity,
+          reset: true,
+          initLat: this.currentPos?.lat,
+          initLng: this.currentPos?.lng,
         });
-        await WalkTrackerNative.startTracking({ activity: this.activity });
         return;
       } catch (e) {}
     }
@@ -423,6 +497,12 @@ class WalkEngine {
         await this.nativeStepSub.remove();
       } catch (e) {}
       this.nativeStepSub = null;
+    }
+    if (this.nativeStateSub) {
+      try {
+        await this.nativeStateSub.remove();
+      } catch (e) {}
+      this.nativeStateSub = null;
     }
     if (Capacitor.isNativePlatform()) {
       try {
