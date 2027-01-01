@@ -325,8 +325,8 @@ export function buildGroupInviteCanvas(group, summaryStats = {}) {
 
   g.fillStyle = '#cbd5e1';
   g.font = '700 25px ' + F;
-  g.fillText('Cùng chia sẻ ảnh tập · Chuỗi ngày · Đấu Bóng Ma GPS', W / 2, 1106);
-  g.fillText('Bảng vàng tuần · So kèo Radar 1v1 · Bản đồ lãnh thổ!', W / 2, 1148);
+  g.fillText('Cùng chia sẻ ảnh tập · Giữ chuỗi mỗi ngày', W / 2, 1106);
+  g.fillText('Lịch tập chung · Cân nặng & BMI · Bảng xếp hạng!', W / 2, 1148);
 
   g.fillStyle = '#64748b';
   g.font = '800 22px ' + F;
@@ -338,7 +338,7 @@ export function buildGroupInviteCanvas(group, summaryStats = {}) {
 export function openGroupInviteModal(group, summaryStats, ctx) {
   const cv = buildGroupInviteCanvas(group, summaryStats);
   const previewUrl = cv.toDataURL('image/png');
-  const inviteText = `🔥 Mời bạn vào nhóm "${group.name}" trên ShareFit để cùng chia sẻ lịch tập, chạy GPS, đấu Bóng Ma & so kèo 1v1!\n\n🎟️ Mã nhóm: ${group.code}\n🔗 Mở nhanh trong app: sharefit://join/${group.code}`;
+  const inviteText = `🔥 Mời bạn vào nhóm "${group.name}" trên ShareFit để cùng chia sẻ lịch tập, ảnh tập, chuỗi ngày & tiến trình cân nặng!\n\n🎟️ Mã nhóm: ${group.code}\n🔗 Mở nhanh trong app: sharefit://join/${group.code}`;
 
   const ov = document.createElement('div');
   ov.className = 'ov';

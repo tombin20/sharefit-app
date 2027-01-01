@@ -2,13 +2,12 @@ import './styles/app.css';
 import { Capacitor } from '@capacitor/core';
 import { App as CapApp } from '@capacitor/app';
 import { Browser } from '@capacitor/browser';
-import { StatusBar, Style } from '@capacitor/status-bar';
+import { StatusBar } from '@capacitor/status-bar';
 
 import { APP_CONFIG, getSyncUrl, getGithubRepo } from './config.js';
 import { formatBytes } from './storage/compress.js';
 import { store, parseImgs, todayVN, yestVN } from './services/sync.js';
 import { hasValidDriveToken, setDriveAuth, openDriveRefreshFlow } from './services/drive.js';
-import { walkEngine, WalkTrackerNative, formatDuration, formatKm } from './services/walkEngine.js';
 import {
   confirmBootSuccess,
   getInstalledVersionInfo,
@@ -16,13 +15,6 @@ import {
   skipUpdateVersion,
   applyUpdateInApp,
 } from './services/updater.js';
-import {
-  renderWalkScreenHtml,
-  mountLiveWalkMap,
-  unmountLiveWalkMap,
-  openWalkSummary,
-  formatWalkDateVN,
-} from './features/walkView.js';
 import { renderChartHtml, renderChartFooterControls, bindChartEvents } from './features/charts.js';
 import {
   BADGE,
@@ -38,37 +30,11 @@ import {
   generateProgressVideo,
 } from './features/wrapped.js';
 import { getStoryGroups, openStoryViewer, openLightbox, openAvatarCropper } from './features/stories.js';
-import { hapticLight, hapticMedium, hapticSuccess } from './services/haptics.js';
-import { computeBadges, renderBadgesPageHtml, openBadgeDetailModal } from './features/badges.js';
-import { openRestTimerModal, openGymBuilderModal, renderWorkoutBreakdownHtml, renderGymPrCardHtml } from './features/gymTimer.js';
+import { hapticLight, hapticMedium } from './services/haptics.js';
 import { sharePostCardPng } from './features/shareCards.js';
-import {
-  computeWeeklyProgress,
-  renderTripleRingsSvg,
-  renderWaterCardHtml,
-  openCustomWaterModal,
-  renderTdeeCardHtml,
-  renderHeatmapHtml,
-  openGoalsModal,
-  renderReadinessCardHtml,
-  openCheckinModal,
-  renderWeeklyComparisonHtml,
-} from './features/fitnessTools.js';
-import { openRoutinesModal, openLiveGymSessionModal } from './features/routines.js';
-import { renderMeasurementsCardHtml, openAddMeasurementModal } from './features/measurements.js';
-import { renderMuscleMapCardHtml } from './features/muscleMap.js';
-import { openFitnessCalcModal } from './features/gymCalc.js';
-import { openRecoveryModal } from './features/recoveryTools.js';
 import { openBeforeAfterModal } from './features/beforeAfter.js';
-import { renderChallengesHtml, openCreateChallengeModal } from './features/challenges.js';
 import { buildNotifications, openNotificationsModal } from './features/notifications.js';
-import { renderAiCoachHomeCard, openAiCoachModal } from './features/aiCoach.js';
-import { renderPowerRankTabHtml, openDuelModal } from './features/powerDuel.js';
-import { renderSquadPulseCardHtml, openSquadHubModal, computeSquadPulse, nudgeFriend } from './features/squadHub.js';
 import { openGroupInviteModal } from './features/socialShare.js';
-import { launchNeonConfetti, renderTrophyCaseHtml, sharePrTrophyPoster } from './features/prCelebrate.js';
-import { openSpotlightModal } from './features/spotlight.js';
-import { stampFitnessWatermark, renderWeeklyRhythmHtml } from './features/photoStamp.js';
 
 const $ = (s) => document.querySelector(s);
 const esc = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
@@ -78,7 +44,6 @@ const ic = (p, z = 22) =>
 
 const IC = {
   cal: '<rect x="3" y="4" width="18" height="18" rx="3"/><path d="M16 2v4M8 2v4M3 10h18"/>',
-  walk: '<circle cx="13" cy="4" r="2"/><path d="M10 21l2-6-3-3 1.5-4.5L14 10l3 1"/><path d="M15 21l-1.5-5"/>',
   add: '<path d="M12 5v14M5 12h14"/>',
   body: '<path d="M3 3v18h18"/><path d="M7 14l4-4 3 3 5-6"/>',
   rank: '<path d="M8 21h8M12 17v4M7 4h10v5a5 5 0 0 1-10 0z"/><path d="M17 5h3v2a3 3 0 0 1-3 3M7 5H4v2a3 3 0 0 0 3 3"/>',
@@ -96,18 +61,12 @@ const S = {
   cA: null,
   cB: null,
   sh: null,
-  rk: 'power',
-  rkWalkMode: 'dist',
+  rk: 'streak',
   cm: {},
   vr: 0,
   pendingUpdate: null,
   installedVersion: APP_CONFIG.APP_VERSION,
   selectedFiles: [],
-  draftWorkout: [],
-  draftTitle: '',
-  macroMode: 'maint',
-  walkFilter: 'ALL',
-  walkQuery: '',
   albumQuery: '',
   bodyHistRange: 7,
   oledMode: localStorage.getItem('sf_oled') === '1',
@@ -159,12 +118,7 @@ function avatarHtml(u, z = 40) {
 
 function userStats(uid) {
   const d = store.data;
-  const ds = [
-    ...new Set([
-      ...d.posts.filter((p) => p.user_id === uid).map((p) => p.date),
-      ...(d.walks || []).filter((w) => w.user_id === uid).map((w) => w.date),
-    ]),
-  ].sort();
+  const ds = [...new Set(d.posts.filter((p) => p.user_id === uid).map((p) => p.date))].sort();
   let best = 0,
     run = 0,
     prev = null;
@@ -175,8 +129,7 @@ function userStats(uid) {
   }
   const t = d.today || todayVN();
   const y = yestVN();
-  const walkKm = (d.walks || []).filter((w) => w.user_id === uid).reduce((s, w) => s + (+w.distance || 0), 0);
-  return { days: ds.length, best, cur: prev === t || prev === y ? run : 0, walkKm };
+  return { days: ds.length, best, cur: prev === t || prev === y ? run : 0 };
 }
 
 function getMyLatestBody() {
@@ -199,17 +152,6 @@ const ctx = {
   toast,
   pushOverlay,
   backOverlay,
-  openWalkHistory: () => {
-    unmountLiveWalkMap();
-    S.tab = 'me';
-    S.sub = 'walkhist';
-    render();
-  },
-  openWalkTab: () => {
-    S.tab = 'walk';
-    S.sub = null;
-    render();
-  },
 };
 
 function handleDriveError(err) {
@@ -223,39 +165,35 @@ function handleDriveError(err) {
   return false;
 }
 
-/* ===== MANDATORY GOOGLE SIGN-IN SCREEN (NO GUEST MODE!) ===== */
+/* ===== MANDATORY GOOGLE SIGN-IN SCREEN ===== */
 function renderLoginScreen() {
   return `<div class="login-shell">
     <div class="login-hero">
       <img src="./icon-192.png" alt="ShareFit">
       <h1>ShareFit</h1>
-      <p>Cùng nhau giữ lịch tập &amp; theo dõi đi bộ GPS</p>
+      <p>Cùng nhau giữ lịch tập &amp; chia sẻ tiến trình mỗi ngày</p>
     </div>
     <div class="login-card">
       <h3 style="margin:0 0 8px;font-size:17px;color:var(--ink)">Đăng nhập để bắt đầu</h3>
       <p class="t-muted t-sm" style="margin:0 0 18px;line-height:1.55">
-        ShareFit yêu cầu tài khoản Google để tự động lưu toàn bộ ảnh và dữ liệu tập luyện trực tiếp lên <b>Google Drive của riêng bạn</b> (không làm nặng bộ nhớ máy) và đồng bộ nhóm với bạn bè.
+        ShareFit sử dụng tài khoản Google để tự động lưu toàn bộ ảnh và dữ liệu tập luyện trực tiếp lên <b>Google Drive của riêng bạn</b> (không làm nặng bộ nhớ máy) và đồng bộ nhóm với bạn bè.
       </p>
 
       <div class="sf-link-row" style="cursor:default;box-shadow:none;background:var(--surface-soft)">
         <div class="sf-ico emerald">☁️</div>
         <div class="sf-row-mid"><b>Lưu trực tiếp Google Drive</b><span>Tự động thêm &amp; xoá ảnh chuẩn WebP siêu nhẹ</span></div>
       </div>
-      <div class="sf-link-row" style="cursor:default;box-shadow:none;background:var(--surface-soft)">
-        <div class="sf-ico teal">🗺️</div>
-        <div class="sf-row-mid"><b>Đi bộ GPS Google Maps</b><span>Đo quãng đường, tốc độ, bước chân, calo &amp; độ cao</span></div>
-      </div>
       <div class="sf-link-row" style="cursor:default;box-shadow:none;background:var(--surface-soft);margin-bottom:18px">
         <div class="sf-ico amber">👥</div>
-        <div class="sf-row-mid"><b>Chia sẻ nhóm bằng mã mời</b><span>Xem chuỗi tập, kỷ lục, cân nặng &amp; bản đồ đi bộ</span></div>
+        <div class="sf-row-mid"><b>Chia sẻ nhóm bằng mã mời</b><span>Xem lịch tập, ảnh, chuỗi ngày &amp; cân nặng cùng bạn bè</span></div>
       </div>
 
-      <button class="g-btn" id="btn-google-login">
-        <svg viewBox="0 0 24 24" width="20" height="20" fill="currentColor"><path d="M21.35 11.1H12v2.98h5.35c-.24 1.38-1.45 4.04-5.35 4.04-3.22 0-5.85-2.67-5.85-5.96s2.63-5.96 5.85-5.96c1.83 0 3.06.78 3.76 1.45l2.56-2.47C16.68 3.65 14.55 2.7 12 2.7 6.86 2.7 2.7 6.86 2.7 12s4.16 9.3 9.3 9.3c5.37 0 8.93-3.77 8.93-9.08 0-.61-.07-1.08-.15-1.12z"/></svg>
+      <button class="google-btn" id="btn-google-login">
+        <svg viewBox="0 0 24 24" width="20" height="20"><path fill="#4285F4" d="M23.745 12.27c0-.7-.06-1.4-.19-2.07H12v4.51h6.6c-.29 1.52-1.14 2.82-2.4 3.68v3.05h3.88c2.27-2.09 3.665-5.17 3.665-9.17z"/><path fill="#34A853" d="M12 24c3.24 0 5.95-1.08 7.93-2.91l-3.88-3.05c-1.08.72-2.45 1.16-4.05 1.16-3.12 0-5.77-2.11-6.72-4.96H1.29v3.14C3.26 21.3 7.31 24 12 24z"/><path fill="#FBBC05" d="M5.28 14.24c-.24-.72-.38-1.49-.38-2.24s.14-1.52.38-2.24V6.62H1.29C.47 8.24 0 10.06 0 12s.47 3.76 1.29 5.38l3.99-3.14z"/><path fill="#EA4335" d="M12 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C17.95 1.19 15.24 0 12 0 7.31 0 3.26 2.7 1.29 6.62l3.99 3.14c.95-2.85 3.6-4.96 6.72-4.96z"/></svg>
         Đăng nhập bằng Google
       </button>
-      <p class="t-muted t-xs" style="text-align:center;margin:12px 0 0">
-        Chỉ sử dụng quyền <b>drive.file</b> — ứng dụng chỉ thấy các tệp do chính ShareFit tạo ra.
+      <p class="t-muted t-xs" style="text-align:center;margin:12px 0 0;line-height:1.45">
+        Chỉ cấp quyền <code>drive.file</code> (ShareFit chỉ truy cập duy nhất thư mục dữ liệu do chính app tạo ra).
       </p>
     </div>
   </div>`;
@@ -280,9 +218,6 @@ function topBarHtml() {
     </div>
     <div class="top-actions">
       <button class="grp-pill ${activeGrp ? '' : 'personal'}" id="btn-grp-switch">${grpLabel} ▾</button>
-      <button class="bell-btn" id="btn-open-spot" title="Tìm kiếm nhanh">
-        <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="7"/><path d="M21 21l-4.35-4.35"/></svg>
-      </button>
       <button class="bell-btn" id="btn-open-notifs" title="Thông báo hoạt động">
         <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/></svg>
         ${hasUnread ? '<span class="bell-dot"></span>' : ''}
@@ -295,32 +230,7 @@ function topBarHtml() {
   </div>`;
 }
 
-/* ===== HOME / CALENDAR TAB ===== */
-function renderWalkMiniCard(w) {
-  const u = getUser(w.user_id);
-  const likes = (store.data.walk_likes || []).filter((l) => l.walk_id === w.id).length;
-  const cmts = (store.data.walk_comments || []).filter((c) => c.walk_id === w.id).length;
-  return `<div class="walk-card" data-open-walk="${w.id}">
-    <div class="walk-card-top">
-      <div class="sf-row" style="gap:10px;min-width:0">
-        ${avatarHtml(u, 36)}
-        <div class="sf-flex">
-          <b style="font-size:15px;display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${formatKm(w.distance, 2)}km ${esc(w.activity || 'Walk')}</b>
-          <span class="t-muted t-xs">${esc(u.name)} · ${formatWalkDateVN(w.started || w.created)}</span>
-        </div>
-      </div>
-      <span class="walk-badge">Bản đồ ›</span>
-    </div>
-    <div class="walk-stats-mini">
-      <div><b>${formatKm(w.distance, 2)}</b><small>km</small></div>
-      <div><b>${formatDuration(w.duration)}</b><small>Thời gian</small></div>
-      <div><b>${w.steps || 0}</b><small>Bước</small></div>
-      <div><b>${w.calories || 0}</b><small>Calo</small></div>
-    </div>
-    ${likes || cmts ? `<div class="t-muted t-xs" style="margin-top:8px">❤ ${likes} · 💬 ${cmts}</div>` : ''}
-  </div>`;
-}
-
+/* ===== POST CARD ===== */
 function renderPostCard(p) {
   const d = store.data;
   const u = getUser(p.user_id);
@@ -358,12 +268,6 @@ function renderPostCard(p) {
     </div>
     ${p.title ? `<div class="post-title">${esc(p.title)}</div>` : ''}
     ${p.note ? `<div class="post-note">${esc(p.note)}</div>` : ''}
-    ${renderWorkoutBreakdownHtml(p.workout_json, esc)}
-    ${
-      p.user_id !== d.me && p.workout_json
-        ? `<button class="btn-soft btn-full" data-clone-post-gym="${p.id}" style="margin:6px 0 8px;padding:7px 10px;font-size:12px">📋 Lưu giáo án Gym này vào Lịch của tôi</button>`
-        : ''
-    }
     ${mediaHtml}
     ${(() => {
       const rxList = (d.reactions || []).filter((r) => r.target_type === 'post' && r.target_id === p.id);
@@ -413,9 +317,9 @@ function renderPostCard(p) {
   </div>`;
 }
 
+/* ===== HOME / CALENDAR TAB (MINIMAL & CLEAN!) ===== */
 function renderCalTab() {
   const d = store.data;
-  const myStat = userStats(d.me);
   const m = S.mon,
     y = m.getFullYear(),
     mo = m.getMonth();
@@ -454,69 +358,22 @@ function renderCalTab() {
   for (let day = 1; day <= n; day++) {
     const k = `${y}-${String(mo + 1).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
     const ps = d.posts.filter((p) => p.date === k);
-    const ws = (d.walks || []).filter((w) => w.date === k);
-    const uids = [...new Set([...ps.map((p) => p.user_id), ...ws.map((w) => w.user_id)])];
+    const uids = [...new Set(ps.map((p) => p.user_id))];
     cells += `<div class="cal-cell${k === S.sel ? ' sel' : ''}${k === d.today ? ' td' : ''}${uids.length ? ' dn' : ''}" data-sel-day="${k}">
       <b>${day}</b>
-      ${ws.length ? '<span class="wdot"></span>' : ''}
       <div class="cal-th">${uids.slice(0, 3).map((id) => avatarHtml(getUser(id), 18)).join('')}</div>
     </div>`;
   }
 
   const selPosts = d.posts.filter((p) => p.date === S.sel);
-  const selWalks = (d.walks || []).filter((w) => w.date === S.sel);
   const canMk = S.sel === yestVN() && !d.posts.some((p) => p.user_id === d.me && p.date === S.sel);
-  const wp = computeWeeklyProgress(d, d.me);
-  const daysPct = wp.days / Math.max(1, wp.goals.weekly_days || 5);
-  const kmPct = wp.km / Math.max(1, wp.goals.weekly_km || 15);
-  const waterPct = wp.waterMl / Math.max(500, wp.goals.daily_water || 2000);
-  const myBadges = computeBadges(d, d.me, myStat);
-  const unlockedCount = myBadges.filter((b) => b.unlocked).length;
 
   return `
     ${topBarHtml()}
-    <div class="hero-card">
-      <div class="hero-top">
-        <div>
-          <span class="hero-pill">Hoạt động của bạn</span>
-          <div style="font-size:21px;font-weight:900;margin-top:8px">Xin chào, ${esc(getUser(d.me).name)}</div>
-        </div>
-        <div class="hero-badge-score">
-          <b>🔥 ${myStat.cur}</b>
-          <small>Chuỗi ngày</small>
-        </div>
-      </div>
-      <div class="sf-row" id="hero-rings-tap" style="margin-top:14px;cursor:pointer;gap:14px">
-        ${renderTripleRingsSvg(daysPct, kmPct, waterPct, 88)}
-        <div class="ring-legend sf-flex">
-          <div><i class="ring-dot" style="background:#38bdf8"></i><span class="sf-flex" style="color:#dbeafe">Tập tuần này</span><b>${wp.days}/${wp.goals.weekly_days || 5} buổi</b></div>
-          <div><i class="ring-dot" style="background:#34d399"></i><span class="sf-flex" style="color:#d1fae5">Đi bộ tuần này</span><b>${wp.km.toFixed(1)}/${wp.goals.weekly_km || 15} km</b></div>
-          <div><i class="ring-dot" style="background:#a78bfa"></i><span class="sf-flex" style="color:#ede9fe">Nước hôm nay</span><b>${(wp.waterMl / 1000).toFixed(2)}/${((wp.goals.daily_water || 2000) / 1000).toFixed(1)} L</b></div>
-        </div>
-      </div>
-      <div class="hero-metrics">
-        <div><small>Tổng ngày tập</small><b>${myStat.days}</b></div>
-        <div><small>Chuỗi kỷ lục</small><b>${myStat.best}</b></div>
-        <div><small>Đi bộ GPS</small><b>${myStat.walkKm.toFixed(1)} km</b></div>
-      </div>
-    </div>
-
-    <div class="quick-strip">
-      <button class="quick-btn" id="q-routines"><span>📋</span>Lịch Gym</button>
-      <button class="quick-btn" id="q-timer"><span>⏱️</span>Nghỉ Gym</button>
-      <button class="quick-btn" id="q-goals"><span>🎯</span>Mục tiêu</button>
-      <button class="quick-btn" id="q-badges"><span>🏆</span>${unlockedCount}/${myBadges.length}</button>
-    </div>
-
-    ${renderAiCoachHomeCard(d, d.me)}
-    ${renderSquadPulseCardHtml(d, ctx, userStats)}
-
-    ${renderWaterCardHtml(wp.waterMl, wp.goals.daily_water || 2000, esc)}
-    ${renderReadinessCardHtml(d.checkins, d.today)}
 
     ${
       d.hidden_new_items > 0
-        ? `<div class="sf-card" style="background:var(--surface-tint);border-color:rgba(56,189,248,0.35);padding:12px 14px;font-size:13px">✨ Có ${d.hidden_new_items} nội dung từ tính năng mới chưa hiển thị trên bản này. <a href="#" id="inline-upd-link" style="color:var(--blue);font-weight:800">Cập nhật ngay</a></div>`
+        ? `<div class="sf-card" style="background:var(--surface-tint);border-color:rgba(56,189,248,0.35);padding:12px 14px;font-size:13px">✨ Có ${d.hidden_new_items} nội dung từ phiên bản mới chưa hiển thị. <a href="#" id="inline-upd-link" style="color:var(--blue);font-weight:800">Cập nhật ngay</a></div>`
         : ''
     }
 
@@ -534,47 +391,27 @@ function renderCalTab() {
         ${'<div></div>'.repeat(f)}
         ${cells}
       </div>
-      ${(() => {
-        const mPref = `${y}-${String(mo + 1).padStart(2, '0')}-`;
-        const mPs = d.posts.filter((p) => p.user_id === d.me && p.date.startsWith(mPref));
-        const mWs = (d.walks || []).filter((w) => w.user_id === d.me && w.date.startsWith(mPref));
-        const mDays = new Set([...mPs.map((p) => p.date), ...mWs.map((w) => w.date)]).size;
-        const mKm = mWs.reduce((s, w) => s + (+w.distance || 0), 0);
-        const mSteps = mWs.reduce((s, w) => s + (+w.steps || 0), 0);
-        const mCal = mWs.reduce((s, w) => s + (+w.calories || 0), 0);
-        return `<div class="month-recap">
-          <div><b>${mDays}</b><small>Ngày tập T${mo + 1}</small></div>
-          <div><b>${mKm.toFixed(1)}</b><small>km GPS</small></div>
-          <div><b>${mSteps >= 1000 ? (mSteps / 1000).toFixed(1) + 'k' : mSteps}</b><small>Bước chân</small></div>
-          <div><b>${mCal}</b><small>Calo GPS</small></div>
-        </div>`;
-      })()}
     </div>
 
     <div style="display:flex;align-items:center;justify-content:space-between;margin:18px 0 8px">
       <h3 style="margin:0">Ngày ${S.sel.split('-').reverse().join('/')}</h3>
-      <span class="t-muted t-xs">${selWalks.length ? selWalks.length + ' buổi đi bộ · ' : ''}${selPosts.length} bài đăng</span>
+      <span class="t-muted t-xs">${selPosts.length} bài đăng</span>
     </div>
 
     ${canMk ? `<button class="btn-primary btn-full" style="margin-bottom:10px" id="btn-mkup">⏪ Đăng bù ngày này để giữ chuỗi</button>` : ''}
-    ${selWalks.map(renderWalkMiniCard).join('')}
     ${selPosts.map(renderPostCard).join('')}
     ${
-      !selWalks.length && !selPosts.length
+      !selPosts.length
         ? `<div class="sf-card" style="text-align:center;padding:22px 16px">
-            <div class="t-muted t-sm">Chưa có bài tập hay buổi đi bộ nào trong ngày này.</div>
-            <div class="sf-grid-2" style="margin-top:14px">
-              <button class="btn-primary" id="empty-go-add">+ Đăng ảnh tập</button>
-              <button class="btn-soft" id="empty-go-walk">🗺️ Đi bộ GPS</button>
-            </div>
+            <div class="t-muted t-sm">Chưa có bài đăng nào trong ngày này.</div>
+            <button class="btn-primary" id="empty-go-add" style="margin-top:14px">+ Đăng ảnh tập</button>
           </div>`
         : ''
     }
-    ${renderWeeklyComparisonHtml(d, d.me)}
   `;
 }
 
-/* ===== ADD POST TAB ===== */
+/* ===== ADD POST TAB (SIMPLE & CLEAN!) ===== */
 function renderAddTab() {
   const T = todayVN(),
     Y = yestVN();
@@ -591,7 +428,7 @@ function renderAddTab() {
     </div>
     <div class="sf-card t-sm" style="margin-top:0;background:var(--surface-tint);border-color:rgba(56,189,248,0.28)">
       Đăng cho ngày: <b>${fd(S.pd)}</b>
-      <div class="t-xs t-muted" style="margin-top:4px">Ảnh sẽ được nén WebP siêu nhẹ và lưu thẳng lên thư mục <b>ShareFit Data</b> trên Google Drive của bạn (không tốn dung lượng app).</div>
+      <div class="t-xs t-muted" style="margin-top:4px">Ảnh sẽ được nén WebP siêu nhẹ và lưu thẳng lên thư mục <b>ShareFit Data</b> trên Google Drive của bạn.</div>
     </div>
     <label class="drop-zone" for="post-files">
       <div id="pvs" class="drop-pvs">${S.selectedFiles.map((f) => `<img src="${URL.createObjectURL(f)}">`).join('')}</div>
@@ -605,29 +442,20 @@ function renderAddTab() {
 
     <div class="sf-card">
       <label class="fld-lbl">Tiêu đề</label>
-      <input id="ti" maxlength="80" value="${esc(S.draftTitle || '')}" placeholder="VD: Buổi tập lưng xô / Chạy 5km">
+      <input id="ti" maxlength="80" placeholder="VD: Buổi tập hôm nay">
       <label class="fld-lbl">Ghi chú</label>
       <textarea id="no" rows="3" maxlength="500" placeholder="Cảm nhận buổi tập hôm nay..."></textarea>
       <div class="sf-grid-2">
         <div><label class="fld-lbl">Cân nặng (kg)</label><input id="pw" type="number" step="0.1" placeholder="Tuỳ chọn"></div>
         <div><label class="fld-lbl">Chiều cao (cm)</label><input id="ph" type="number" step="0.1" placeholder="Tuỳ chọn"></div>
       </div>
-      <div class="sf-grid-2" style="margin-bottom:10px;gap:8px">
-        <button class="btn-soft" id="btn-open-routines" style="padding:10px 8px;font-size:12.5px">📋 Mẫu lịch tập</button>
-        <button class="btn-soft" id="btn-open-gym-builder" style="padding:10px 8px;font-size:12.5px">🏋️ ${S.draftWorkout.length ? `Sửa bài (${S.draftWorkout.length})` : 'Tự thêm bài Gym'}</button>
-      </div>
-      ${S.draftWorkout.length ? `<div style="margin-bottom:12px">${renderWorkoutBreakdownHtml(S.draftWorkout, esc)}</div>` : ''}
-      <label class="stamp-toggle-row">
-        <input type="checkbox" id="chk-stamp-photo" style="width:18px;height:18px;margin:0;accent-color:var(--blue)">
-        <span>✨ Đóng dấu ShareFit lên ảnh (Ngày · Chuỗi · Cân nặng)</span>
-      </label>
       <button class="btn-primary btn-full" id="btn-submit-post">Đăng bài lên Drive</button>
       <p id="post-st" class="t-muted t-xs" style="text-align:center;margin:10px 0 0"></p>
     </div>
   `;
 }
 
-/* ===== BODY & PROGRESSION TAB (Screenshot 3 Emerald Hero + Floating White Cards!) ===== */
+/* ===== BODY & PROGRESSION TAB (PURE WEIGHT & BMI!) ===== */
 function renderBodyTab() {
   const d = store.data;
   const me = getUser(d.me);
@@ -645,7 +473,6 @@ function renderBodyTab() {
           ? 'Hơi thừa cân'
           : 'Thừa cân'
     : 'Chưa có dữ liệu';
-  const weekAgo = wkD(Date.parse(d.today) - 6 * WKD);
 
   return `
     ${topBarHtml()}
@@ -672,20 +499,6 @@ function renderBodyTab() {
         <div class="sub">${bmiStatus}${l0 ? ' · ' + l0.height + 'cm' : ''}</div>
       </div>
     </div>
-
-    ${renderTdeeCardHtml(l0, me, d.goals, S.macroMode)}
-
-    ${renderMeasurementsCardHtml(d.measurements, l0, me, esc)}
-
-    ${renderMuscleMapCardHtml(d, d.me)}
-
-    <div class="sf-grid-2" style="margin:12px 0 8px;gap:8px">
-      <button class="btn-soft" id="btn-body-calc" style="padding:11px 8px;font-size:12.5px">🧮 1RM &amp; Đĩa tạ</button>
-      <button class="btn-soft" id="btn-body-recov" style="padding:11px 8px;font-size:12.5px">🧘 Giãn cơ &amp; Thở</button>
-    </div>
-    <button class="btn-soft btn-full" id="btn-body-ai" style="margin-bottom:12px;padding:11px 12px;font-size:12.5px;border-color:rgba(56,189,248,0.42)">🧠 Phân tích Thể lực AI (CTL/ATL) &amp; Dự báo cân nặng</button>
-
-    ${renderGymPrCardHtml(d.posts, d.me, esc)}
 
     ${renderChartFooterControls(S, ctx)}
 
@@ -716,7 +529,7 @@ function renderBodyTab() {
     ${(() => {
       const cutoff = S.bodyHistRange ? wkD(Date.parse(d.today) - (S.bodyHistRange - 1) * WKD) : '';
       const filtered = S.bodyHistRange ? L.filter((l) => l.date >= cutoff) : L;
-      if (!filtered.length) return '<p class="t-muted t-sm">Chưa có dữ liệu cân nặng trong khoảng này.</p>';
+      if (!filtered.length) return '<div class="sf-card t-muted t-sm" style="text-align:center;padding:20px">Chưa có mốc cân nặng nào trong giai đoạn này.</div>';
       return filtered
         .map((l) => {
           const origIdx = L.indexOf(l);
@@ -740,7 +553,7 @@ function renderBodyTab() {
   `;
 }
 
-/* ===== LEADERBOARD & RECORDS TAB ===== */
+/* ===== LEADERBOARD & RECORDS TAB (3 CLEAN TABS!) ===== */
 function buildRecords() {
   const d = store.data;
   const us = d.users;
@@ -749,12 +562,7 @@ function buildRecords() {
   const rcS = (dt) => rcDM(dt).slice(0, 5);
 
   const byU = us.map((u) => {
-    const ds = [
-      ...new Set([
-        ...d.posts.filter((p) => p.user_id === u.id).map((p) => p.date),
-        ...(d.walks || []).filter((w) => w.user_id === u.id).map((w) => w.date),
-      ]),
-    ].sort();
+    const ds = [...new Set(d.posts.filter((p) => p.user_id === u.id).map((p) => p.date))].sort();
     let st = { n: 0 },
       run = 0,
       s0 = null,
@@ -790,36 +598,6 @@ function buildRecords() {
     const mx = Math.max(0, ...byU.map(f));
     return mx > 0 ? byU.filter((x) => f(x) === mx) : [];
   };
-
-  const allWalks = d.walks || [];
-  if (allWalks.length) {
-    const farthest = [...allWalks].sort((a, b) => (+b.distance || 0) - (+a.distance || 0))[0];
-    if (farthest && +farthest.distance > 0) {
-      R.push({
-        ic: '🗺️',
-        tone: 'emerald',
-        t: 'Đi bộ xa nhất (chạm xem bản đồ)',
-        v: formatKm(farthest.distance, 2) + ' km',
-        s: `${rcS(farthest.date)} · ${formatDuration(farthest.duration)} · ${farthest.steps || 0} bước`,
-        who: [getUser(farthest.user_id)],
-        d: farthest.date,
-        wid: farthest.id,
-      });
-    }
-    const longest = [...allWalks].sort((a, b) => (+b.duration || 0) - (+a.duration || 0))[0];
-    if (longest && +longest.duration > 0) {
-      R.push({
-        ic: '⏱️',
-        tone: 'teal',
-        t: 'Đi bộ lâu nhất (chạm xem bản đồ)',
-        v: formatDuration(longest.duration),
-        s: `${rcS(longest.date)} · ${formatKm(longest.distance, 2)} km · ${longest.calories || 0} calo`,
-        who: [getUser(longest.user_id)],
-        d: longest.date,
-        wid: longest.id,
-      });
-    }
-  }
 
   let h = top((x) => x.st.n);
   if (h.length) {
@@ -862,9 +640,7 @@ function renderRankTab() {
   const d = store.data;
   let bodyHtml = '';
 
-  if (S.rk === 'power') {
-    bodyHtml = renderPowerRankTabHtml(d, ctx, userStats);
-  } else if (S.rk === 'rec') {
+  if (S.rk === 'rec') {
     const R = buildRecords();
     const isNew = (dt) => {
       if (!dt) return false;
@@ -874,46 +650,14 @@ function renderRankTab() {
     bodyHtml = R.length
       ? R.map((r) => {
           const nm = r.who.length === 1 ? r.who[0].name : r.who.length <= 3 ? r.who.map((u) => u.name).join(', ') : r.who.length + ' người';
-          const clickAttr = r.wid ? `data-open-walk="${r.wid}"` : r.pid ? `data-lb-post="${r.pid}" data-lb-idx="0"` : '';
+          const clickAttr = r.pid ? `data-lb-post="${r.pid}" data-lb-idx="0"` : '';
           return `<div class="rc-card ${clickAttr ? 'clickable' : ''}" ${clickAttr}>
             <div class="sf-ico ${r.tone || 'emerald'}">${r.ic}</div>
             <div class="rc-mid"><small>${r.t}${isNew(r.d) ? '<em>MỚI</em>' : ''}</small><b>${esc(r.v)}</b><span class="rc-sub">${esc(r.s)}</span></div>
             <div class="rc-who"><div class="rc-avs">${r.who.slice(0, 3).map((u) => avatarHtml(u, 30)).join('')}</div><span>${esc(nm)}</span></div>
           </div>`;
         }).join('')
-      : '<div class="sf-card t-muted t-sm" style="text-align:center;padding:24px">Chưa có kỷ lục nào. Hãy bắt đầu tập hoặc đi bộ GPS ngay!</div>';
-  } else if (S.rk === 'walk') {
-    const ws = [...(d.walks || [])].sort((a, b) => (S.rkWalkMode === 'dist' ? (+b.distance || 0) - (+a.distance || 0) : (+b.duration || 0) - (+a.duration || 0)));
-    bodyHtml = `
-      <div class="ctb" style="margin-top:0">
-        <button class="${S.rkWalkMode === 'dist' ? 'on' : ''}" id="rkw-dist">Xa nhất (km)</button>
-        <button class="${S.rkWalkMode === 'dur' ? 'on' : ''}" id="rkw-dur">Lâu nhất (thời gian)</button>
-      </div>
-      <p class="t-muted t-xs" style="margin:4px 0 10px">Chạm vào từng dòng để xem bản đồ lộ trình &amp; thống kê buổi đi bộ.</p>
-      ${
-        ws.length
-          ? ws
-              .map((w, i) => {
-                const u = getUser(w.user_id);
-                return `<div class="rk-card clickable${i === 0 ? ' top' : ''}" data-open-walk="${w.id}">
-                  <div class="rk-num">${['🥇', '🥈', '🥉'][i] || i + 1}</div>
-                  ${avatarHtml(u, 40)}
-                  <div class="rk-mid">
-                    <b>${esc(u.name)} · ${esc(w.activity || 'Walk')}</b>
-                    <span class="rk-sub">${w.date.slice(8)}/${w.date.slice(5, 7)} · ${w.steps || 0} bước · ${w.calories || 0} calo</span>
-                  </div>
-                  <div class="rk-val">
-                    ${S.rkWalkMode === 'dist' ? formatKm(w.distance, 2) + ' km' : formatDuration(w.duration)}
-                    <small>${S.rkWalkMode === 'dist' ? formatDuration(w.duration) : formatKm(w.distance, 2) + ' km'}</small>
-                  </div>
-                </div>`;
-              })
-              .join('')
-          : '<div class="sf-card t-muted t-sm" style="text-align:center;padding:24px">Chưa có buổi đi bộ GPS nào. Vào tab Đi bộ để bắt đầu!</div>'
-      }
-    `;
-  } else if (S.rk === 'challenges') {
-    bodyHtml = renderChallengesHtml(d, ctx);
+      : '<div class="sf-card t-muted t-sm" style="text-align:center;padding:24px">Chưa có kỷ lục nào. Hãy đăng bài tập đầu tiên ngay!</div>';
   } else {
     const L = d.users
       .map((u) => ({ u, ...userStats(u.id) }))
@@ -925,11 +669,11 @@ function renderRankTab() {
       e.r = rk0;
     });
     bodyHtml = L.map(
-      (e) => `<div class="rk-card clickable${e.r === 1 ? ' top' : ''}" data-duel-uid="${esc(e.u.id)}">
+      (e) => `<div class="rk-card${e.r === 1 ? ' top' : ''}">
         <div class="rk-num">${['🥇', '🥈', '🥉'][e.r - 1] || e.r}</div>
         ${avatarHtml(e.u, 40)}
         <div class="rk-mid"><b>${esc(e.u.name)}</b><span class="rk-sub">Hiện tại 🔥 ${e.cur} · Dài nhất ${e.best} · ${e.days} ngày</span></div>
-        <div class="rk-val">${S.rk === 'streak' ? e.best : e.days}<small>${e.u.id === d.me ? '' : '⚔️ So kèo'}</small></div>
+        <div class="rk-val">${S.rk === 'streak' ? e.best : e.days}</div>
       </div>`
     ).join('');
   }
@@ -937,25 +681,19 @@ function renderRankTab() {
   return `
     ${topBarHtml()}
     <h2>Xếp hạng &amp; Kỷ lục</h2>
-    <div class="tabs tabs-scroll">
-      <button class="${S.rk === 'power' ? 'on' : ''}" data-rk="power">⚡ Power</button>
+    <div class="tabs">
       <button class="${S.rk === 'streak' ? 'on' : ''}" data-rk="streak">Chuỗi</button>
       <button class="${S.rk === 'days' ? 'on' : ''}" data-rk="days">Ngày tập</button>
-      <button class="${S.rk === 'walk' ? 'on' : ''}" data-rk="walk">Đi bộ</button>
       <button class="${S.rk === 'rec' ? 'on' : ''}" data-rk="rec">Kỷ lục</button>
-      <button class="${S.rk === 'challenges' ? 'on' : ''}" data-rk="challenges">Thử thách</button>
     </div>
     ${bodyHtml}
   `;
 }
 
-/* ===== PROFILE TAB & SUBPAGES ===== */
+/* ===== PROFILE TAB & SUBPAGES (CLEAN & ESSENTIAL!) ===== */
 function renderProfileTab() {
   const d = store.data;
-  if (S.sub === 'badges') {
-    const badges = computeBadges(d, d.me, userStats(d.me));
-    return renderBadgesPageHtml(badges, esc);
-  }
+
   if (S.sub === 'album') {
     const q = (S.albumQuery || '').trim().toLowerCase();
     const allPs = d.posts.filter((p) => p.user_id === d.me).sort((a, b) => b.date.localeCompare(a.date) || b.created - a.created);
@@ -968,17 +706,15 @@ function renderProfileTab() {
       <input id="album-search" placeholder="🔍 Tìm theo tiêu đề, ghi chú, ngày..." value="${esc(S.albumQuery || '')}" style="margin-bottom:12px">
       ${
         ps.length
-          ? `<div class="alg pg">${ps
-              .map((p) => {
-                const a = parseImgs(p);
-                return `<div class="alt" data-lb-post="${p.id}" data-lb-idx="0"><img loading="lazy" referrerpolicy="no-referrer" src="${esc(a[0])}">${
-                  a.length > 1
-                    ? '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="#fff" stroke-width="2"><rect x="8" y="3" width="13" height="13" rx="3"/><path d="M5 8v9a3 3 0 0 0 3 3h9"/></svg>'
-                    : ''
-                }</div>`;
-              })
+          ? `<div class="alg">${ps
+              .flatMap((p) =>
+                parseImgs(p).map(
+                  (u, idx) =>
+                    `<div class="al-i" data-lb-post="${p.id}" data-lb-idx="${idx}"><img loading="lazy" referrerpolicy="no-referrer" src="${esc(u)}"><span>${p.date.slice(8)}/${p.date.slice(5, 7)}</span></div>`
+                )
+              )
               .join('')}</div>`
-          : '<div class="sf-card t-muted t-sm" style="text-align:center;padding:24px">Không tìm thấy ảnh nào phù hợp.</div>'
+          : '<div class="sf-card t-muted t-sm" style="text-align:center;padding:24px">Chưa có ảnh nào khớp tìm kiếm.</div>'
       }
     `;
   }
@@ -998,44 +734,15 @@ function renderProfileTab() {
     `;
   }
 
-  if (S.sub === 'walkhist') {
-    const q = (S.walkQuery || '').trim().toLowerCase();
-    const allWs = (d.walks || []).filter((w) => w.user_id === d.me).sort((a, b) => b.started - a.started);
-    const ws = allWs.filter((w) => {
-      if (S.walkFilter && S.walkFilter !== 'ALL' && (w.activity || 'Walk') !== S.walkFilter) return false;
-      if (q && !`${w.activity || ''} ${w.date || ''} ${w.note || ''}`.toLowerCase().includes(q)) return false;
-      return true;
-    });
-    const totKm = ws.reduce((s, w) => s + (+w.distance || 0), 0);
-    const totSteps = ws.reduce((s, w) => s + (+w.steps || 0), 0);
-    return `
-      <div class="sub-hd"><button id="sub-back">‹</button><h2>Lịch sử đi bộ GPS</h2></div>
-      <div class="hero-card" style="padding:18px">
-        <div class="sf-grid-2" style="text-align:center">
-          <div><div style="font-size:28px;font-weight:900">${formatKm(totKm, 2)} km</div><div style="font-size:12px;opacity:.85">Tổng quãng đường</div></div>
-          <div><div style="font-size:28px;font-weight:900">${totSteps.toLocaleString('vi-VN')}</div><div style="font-size:12px;opacity:.85">Tổng số bước</div></div>
-        </div>
-        <button class="btn-soft btn-full" id="btn-walk-race-pred" style="margin-top:12px;padding:9px;font-size:12.5px;background:rgba(8,12,20,0.45)">⏱️ Dự đoán thành tích 5K / 10K / 21K</button>
-      </div>
-      <div class="ctb" style="margin:0 0 8px">
-        ${['ALL', 'Walk', 'Run', 'Hike', 'Cycle']
-          .map((a) => `<button data-wf="${a}" class="${(S.walkFilter || 'ALL') === a ? 'on' : ''}">${a === 'ALL' ? 'Tất cả' : a}</button>`)
-          .join('')}
-      </div>
-      <input id="walk-search" placeholder="🔍 Tìm theo ngày, bộ môn, ghi chú..." value="${esc(S.walkQuery || '')}" style="margin-bottom:10px">
-      ${ws.length ? ws.map(renderWalkMiniCard).join('') : '<div class="sf-card t-muted t-sm" style="text-align:center;padding:24px">Không có buổi đi bộ nào khớp bộ lọc.</div>'}
-    `;
-  }
-
   if (S.sub === 'groups') {
     const grps = d.groups || [];
     return `
       <div class="sub-hd"><button id="sub-back">‹</button><h2>Nhóm ShareFit</h2></div>
-      <p class="t-muted t-sm" style="margin:0 0 12px">Tạo nhóm lấy mã mời 6 ký tự hoặc nhập mã của bạn bè để cùng xem bài đăng, chuỗi tập, kỷ lục, bản đồ đi bộ &amp; biểu đồ cân nặng của nhau.</p>
+      <p class="t-muted t-sm" style="margin:0 0 12px">Tạo nhóm lấy mã mời 6 ký tự hoặc nhập mã của bạn bè để cùng xem lịch tập, bài đăng, chuỗi ngày &amp; biểu đồ cân nặng của nhau.</p>
 
       <div class="sf-card">
         <label class="fld-lbl">Tạo nhóm mới</label>
-        <input id="grp-new-name" maxlength="40" placeholder="VD: Hội chạy bộ công viên">
+        <input id="grp-new-name" maxlength="40" placeholder="VD: Hội tập gym buổi tối">
         <button class="btn-primary btn-full" id="btn-create-grp">Tạo nhóm &amp; lấy mã mời</button>
       </div>
 
@@ -1070,10 +777,7 @@ function renderProfileTab() {
                 <button class="btn-soft" style="padding:8px 10px;font-size:12px" data-copy-code="${esc(g.code)}">Copy</button>
               </div>
             </div>
-            <div class="sf-grid-2" style="gap:8px">
-              <button class="btn-soft" style="padding:9px;font-size:12px" data-open-sqhub="${g.id}">👥 Bảng tin Nhóm</button>
-              <button class="btn-danger" style="padding:9px;font-size:12px" data-leave-grp="${g.id}">Rời nhóm</button>
-            </div>
+            <button class="btn-danger btn-full" style="padding:9px;font-size:12.5px" data-leave-grp="${g.id}">Rời nhóm</button>
           </div>`
         )
         .join('')}
@@ -1082,16 +786,7 @@ function renderProfileTab() {
 
   const u = getUser(d.me);
   const myPosts = d.posts.filter((p) => p.user_id === d.me);
-  const myWalks = (d.walks || []).filter((w) => w.user_id === d.me);
-  const myLifeKm = myWalks.reduce((s, w) => s + (+w.distance || 0), 0);
-  const myLifeCal = myWalks.reduce((s, w) => s + (+w.calories || 0), 0);
-  let myLifeVol = 0;
-  for (const p of myPosts) {
-    try {
-      const exs = p.workout_json ? JSON.parse(p.workout_json) : [];
-      if (Array.isArray(exs)) myLifeVol += exs.reduce((a, x) => a + (x.sets || 1) * (x.reps || 1) * (x.kg || 0), 0);
-    } catch (e) {}
-  }
+  const mySt = userStats(d.me);
   const fr = buildVideoPlan(d, S.vr);
   const lastDrive = localStorage.getItem('sf_drive_last_sync');
 
@@ -1110,11 +805,10 @@ function renderProfileTab() {
           <input type="file" id="av-file" accept="image/*" hidden>
         </div>
       </div>
-      <div class="life-stats-grid">
-        <div><b>${userStats(d.me).days}</b><small>Ngày tập</small></div>
-        <div><b>${myLifeKm.toFixed(1)}</b><small>km GPS</small></div>
-        <div><b>${(myLifeVol / 1000).toFixed(1)}t</b><small>Tấn tạ</small></div>
-        <div><b>${myLifeCal}</b><small>Calo GPS</small></div>
+      <div class="hero-metrics">
+        <div><small>Tổng ngày tập</small><b>${mySt.days}</b></div>
+        <div><small>Chuỗi hiện tại</small><b>🔥 ${mySt.cur}</b></div>
+        <div><small>Chuỗi kỷ lục</small><b>${mySt.best}</b></div>
       </div>
     </div>
 
@@ -1132,46 +826,6 @@ function renderProfileTab() {
       <div class="sf-row-end">${(d.groups || []).length} nhóm ›</div>
     </div>
 
-    ${(() => {
-      const bdg = computeBadges(d, d.me, userStats(d.me));
-      const un = bdg.filter((x) => x.unlocked).length;
-      return `<div class="sf-link-row" id="go-badges">
-        <div class="sf-ico amber">🏆</div>
-        <div class="sf-row-mid"><b>Thành tích &amp; Huy hiệu</b><span>16 danh hiệu luyện tập &amp; đi bộ GPS</span></div>
-        <div class="sf-row-end">${un}/${bdg.length} ›</div>
-      </div>`;
-    })()}
-
-    <div class="sf-link-row" id="go-goals">
-      <div class="sf-ico teal">🎯</div>
-      <div class="sf-row-mid"><b>Mục tiêu cá nhân</b><span>${d.goals?.weekly_days || 5} buổi/tuần · ${d.goals?.weekly_km || 15} km · ${(d.goals?.daily_water || 2000) / 1000}L nước</span></div>
-      <div class="sf-row-end">Sửa ›</div>
-    </div>
-
-    <div class="sf-link-row" id="go-calc">
-      <div class="sf-ico sky">🧮</div>
-      <div class="sf-row-mid"><b>Máy tính 1RM, Đĩa tạ &amp; 5K/21K</b><span>Tính sức mạnh tối đa, xếp tạ đòn &amp; dự đoán thành tích chạy</span></div>
-      <div class="sf-row-end">Mở ›</div>
-    </div>
-
-    <div class="sf-link-row" id="go-recov">
-      <div class="sf-ico emerald">🧘</div>
-      <div class="sf-row-mid"><b>Giãn cơ 5 phút &amp; Thở hạ nhiệt</b><span>6 động tác giãn cơ giọng nói &amp; bài thở 4–4–4–4</span></div>
-      <div class="sf-row-end">Tập ›</div>
-    </div>
-
-    <div class="sf-link-row" id="go-walkhist">
-      <div class="sf-ico teal">🗺️</div>
-      <div class="sf-row-mid"><b>Lịch sử đi bộ GPS</b><span>Bản đồ lộ trình, 3D Flyover &amp; thống kê</span></div>
-      <div class="sf-row-end">${myWalks.length} buổi ›</div>
-    </div>
-
-    <div class="sf-link-row" id="go-heatmap">
-      <div class="sf-ico sky">🔥</div>
-      <div class="sf-row-mid"><b>Bản đồ nhiệt &amp; Lãnh thổ</b><span>Xem toàn bộ cung đường &amp; ô 250m đã chinh phục</span></div>
-      <div class="sf-row-end">Mở ›</div>
-    </div>
-
     <div class="sf-link-row" id="go-album">
       <div class="sf-ico sky">🖼️</div>
       <div class="sf-row-mid"><b>Album ảnh</b><span>Toàn bộ ảnh bài tập lưu trên Google Drive</span></div>
@@ -1183,10 +837,6 @@ function renderProfileTab() {
       <div class="sf-row-mid"><b>Wrapped cũ</b><span>Xem lại tổng kết các tuần trước</span></div>
       <div class="sf-row-end">${wkData(d, 0).maxK} tuần ›</div>
     </div>
-
-    ${renderTrophyCaseHtml(d, d.me, userStats(d.me), esc)}
-    ${renderHeatmapHtml(d, d.me)}
-    ${renderWeeklyRhythmHtml(d, d.me)}
 
     <div class="sf-card">
       <div class="sf-row" style="margin-bottom:8px">
@@ -1201,7 +851,6 @@ function renderProfileTab() {
         <button class="btn-soft" id="btn-drive-refresh">Làm mới Drive</button>
         <button class="btn-soft" id="btn-drive-restore">Khôi phục từ Drive</button>
       </div>
-      <button class="btn-ghost btn-full" id="btn-export-csv" style="margin-top:8px;font-size:12.5px;border:1px solid var(--line)">📥 Xuất bảng dữ liệu Excel (.CSV)</button>
     </div>
 
     <div class="sf-card">
@@ -1246,7 +895,7 @@ function openUpdateModal(info) {
         <div class="t-muted t-xs">Hiện tại: v${esc(info.currentVersion || S.installedVersion)}</div>
       </div>
     </div>
-    <div style="background:var(--surface-soft);border-radius:14px;padding:12px;font-size:13px;white-space:pre-wrap;margin-bottom:12px;max-height:150px;overflow-y:auto">${esc(info.notes || 'Cập nhật giao diện & tính năng mới.')}</div>
+    <div style="background:var(--surface-soft);border-radius:14px;padding:12px;font-size:13px;white-space:pre-wrap;margin-bottom:12px;max-height:150px;overflow-y:auto">${esc(info.notes || 'Cập nhật giao diện & tối ưu ứng dụng.')}</div>
     <div style="background:rgba(251,191,36,0.12);border:1px solid rgba(251,191,36,0.35);border-radius:14px;padding:10px 12px;font-size:12px;color:#fde68a;line-height:1.45;margin-bottom:14px">
       <b>Lưu ý khi bỏ qua:</b> Bạn vẫn có thể sử dụng app và chia sẻ với nhóm bình thường, nhưng các bài đăng hoặc dữ liệu thuộc tính năng mới từ thành viên khác sẽ <b>không được hiển thị</b> cho đến khi bạn cập nhật.
     </div>
@@ -1259,110 +908,127 @@ function openUpdateModal(info) {
       <button class="btn-primary" id="upd-now">Cập nhật ngay</button>
     </div>
   </div>`;
+
   pushOverlay('upd', () => o.remove());
   document.body.appendChild(o);
 
   o.querySelector('#upd-skip').onclick = () => {
     skipUpdateVersion(info.version);
     backOverlay('upd');
-    toast('Đã bỏ qua bản cập nhật này.');
+    toast('Đã bỏ qua bản cập nhật v' + info.version);
   };
+
   o.querySelector('#upd-now').onclick = async () => {
-    o.querySelector('#upd-btns').style.display = 'none';
-    o.querySelector('#upd-prog-wrap').style.display = 'block';
+    const btns = o.querySelector('#upd-btns');
+    const pw = o.querySelector('#upd-prog-wrap');
     const bar = o.querySelector('#upd-bar');
     const msg = o.querySelector('#upd-msg');
+    btns.style.display = 'none';
+    pw.style.display = '';
     try {
       await applyUpdateInApp(info, (pct, text) => {
-        bar.style.width = Math.min(100, Math.max(4, pct)) + '%';
+        bar.style.width = Math.min(100, pct) + '%';
         msg.textContent = text;
       });
     } catch (e) {
-      o.querySelector('#upd-btns').style.display = 'grid';
+      btns.style.display = '';
       msg.textContent = 'Lỗi cập nhật: ' + (e.message || e);
     }
   };
 }
 
 /* ===== EDIT POST MODAL ===== */
-function openEditPostModal(id) {
-  const p = store.data.posts.find((x) => x.id === id && x.user_id === store.data.me);
+function openEditPostModal(postId) {
+  const p = store.data.posts.find((x) => x.id === postId);
   if (!p) return;
-  let keep = [...parseImgs(p)];
-  let add = [];
+  let keep = parseImgs(p);
+  let addFiles = [];
   const o = document.createElement('div');
   o.className = 'ov';
   o.innerHTML = `<div class="cb">
     <h3 style="margin:0 0 12px">Sửa bài đăng</h3>
-    <label class="fld-lbl">Ảnh (tối đa 10)</label>
-    <div id="ep" class="ep-grid"></div>
-    <input id="ef" type="file" accept="image/*" multiple hidden>
-    <label class="fld-lbl">Tiêu đề</label>
-    <input id="et" maxlength="80" value="${esc(p.title || '')}">
-    <label class="fld-lbl">Ghi chú</label>
-    <textarea id="en" rows="3" maxlength="500">${esc(p.note || '')}</textarea>
+    <div id="ed-imgs" style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:10px"></div>
+    <label for="ed-add" class="btn-soft btn-full" style="display:block;text-align:center;margin-bottom:12px;cursor:pointer">+ Thêm ảnh mới (lưu Drive)</label>
+    <input id="ed-add" type="file" accept="image/*" multiple hidden>
+    <label class="fld-lbl">Tiêu đề</label><input id="ed-ti" maxlength="80" value="${esc(p.title || '')}">
+    <label class="fld-lbl">Ghi chú</label><textarea id="ed-no" rows="2" maxlength="500">${esc(p.note || '')}</textarea>
     <div class="sf-grid-2">
-      <div><label class="fld-lbl">Cân nặng (kg)</label><input id="ew" type="number" step="0.1" value="${p.weight || ''}"></div>
-      <div><label class="fld-lbl">Chiều cao (cm)</label><input id="eh" type="number" step="0.1" value="${p.height || ''}"></div>
+      <div><label class="fld-lbl">Cân nặng (kg)</label><input id="ed-w" type="number" step="0.1" value="${p.weight || ''}"></div>
+      <div><label class="fld-lbl">Chiều cao (cm)</label><input id="ed-h" type="number" step="0.1" value="${p.height || ''}"></div>
     </div>
-    <p id="es" class="t-muted t-xs"></p>
-    <div class="sf-grid-2"><button id="ep-no">Huỷ</button><button class="btn-primary" id="ep-ok">Lưu thay đổi</button></div>
+    <p id="ed-st" class="t-muted t-xs" style="margin:0 0 8px"></p>
+    <div class="sf-grid-2"><button id="ed-x">Huỷ</button><button class="btn-primary" id="ed-ok">Lưu thay đổi</button></div>
   </div>`;
+  pushOverlay('ed', () => o.remove());
   document.body.appendChild(o);
-  pushOverlay('ep', () => o.remove());
 
   const drawImgs = () => {
-    o.querySelector('#ep').innerHTML =
-      keep.map((u, i) => `<div class="ep-thumb"><img referrerpolicy="no-referrer" src="${esc(u)}"><button data-k="${i}">×</button></div>`).join('') +
-      add.map((f, i) => `<div class="ep-thumb"><img src="${URL.createObjectURL(f)}"><button data-a="${i}">×</button></div>`).join('') +
-      (keep.length + add.length < 10 ? `<label class="ep-thumb add-more" for="ef">+</label>` : '');
+    const box = o.querySelector('#ed-imgs');
+    box.innerHTML =
+      keep
+        .map(
+          (u, i) =>
+            `<div style="position:relative;width:68px;height:68px;border-radius:12px;overflow:hidden"><img src="${esc(u)}" referrerpolicy="no-referrer" style="width:100%;height:100%;object-fit:cover"><button data-rm-k="${i}" style="position:absolute;top:2px;right:2px;width:22px;height:22px;padding:0;border-radius:50%;background:rgba(0,0,0,.7);color:#fff;border:0">×</button></div>`
+        )
+        .join('') +
+      addFiles
+        .map(
+          (f, i) =>
+            `<div style="position:relative;width:68px;height:68px;border-radius:12px;overflow:hidden;border:2px solid var(--blue)"><img src="${URL.createObjectURL(f)}" style="width:100%;height:100%;object-fit:cover"><button data-rm-n="${i}" style="position:absolute;top:2px;right:2px;width:22px;height:22px;padding:0;border-radius:50%;background:rgba(0,0,0,.7);color:#fff;border:0">×</button></div>`
+        )
+        .join('');
+    box.querySelectorAll('[data-rm-k]').forEach((b) =>
+      b.addEventListener('click', () => {
+        if (keep.length + addFiles.length <= 1) return alert('Bài phải có ít nhất 1 ảnh');
+        keep.splice(+b.dataset.rmK, 1);
+        drawImgs();
+      })
+    );
+    box.querySelectorAll('[data-rm-n]').forEach((b) =>
+      b.addEventListener('click', () => {
+        addFiles.splice(+b.dataset.rmN, 1);
+        drawImgs();
+      })
+    );
   };
-  o.querySelector('#ep').onclick = (e) => {
-    const b = e.target.closest('button');
-    if (!b) return;
-    if (b.dataset.k != null) keep.splice(+b.dataset.k, 1);
-    else add.splice(+b.dataset.a, 1);
-    drawImgs();
-  };
-  o.querySelector('#ef').onchange = (e) => {
-    add.push(...[...e.target.files].slice(0, 10 - keep.length - add.length));
+  o.querySelector('#ed-add').onchange = (e) => {
+    addFiles = [...addFiles, ...e.target.files].slice(0, 10 - keep.length);
     e.target.value = '';
     drawImgs();
   };
-  o.querySelector('#ep-no').onclick = () => backOverlay('ep');
-  o.querySelector('#ep-ok').onclick = async (e) => {
-    const btn = e.currentTarget;
-    const es = o.querySelector('#es');
+  o.querySelector('#ed-x').onclick = () => backOverlay('ed');
+  o.querySelector('#ed-ok').onclick = async () => {
+    const btn = o.querySelector('#ed-ok');
+    const st = o.querySelector('#ed-st');
     btn.disabled = true;
     try {
       await store.editPost(
-        id,
+        postId,
         {
           keepImgs: keep,
-          newFiles: add,
-          title: o.querySelector('#et').value,
-          note: o.querySelector('#en').value,
-          weight: +o.querySelector('#ew').value || null,
-          height: +o.querySelector('#eh').value || null,
+          newFiles: addFiles,
+          title: o.querySelector('#ed-ti').value,
+          note: o.querySelector('#ed-no').value,
+          weight: +o.querySelector('#ed-w').value || null,
+          height: +o.querySelector('#ed-h').value || null,
         },
-        (msg) => (es.textContent = msg)
+        (msg) => (st.textContent = msg)
       );
-      backOverlay('ep');
+      backOverlay('ed');
       render(true);
-      toast('Đã cập nhật bài đăng & Drive!');
+      toast('Đã cập nhật bài đăng!');
     } catch (err) {
-      if (!handleDriveError(err)) es.textContent = 'Lỗi: ' + (err.message || err);
+      if (!handleDriveError(err)) st.textContent = 'Lỗi: ' + (err.message || err);
       btn.disabled = false;
     }
   };
   drawImgs();
 }
 
-/* ===== BOTTOM NAV ===== */
+/* ===== BOTTOM NAV (4 CLEAN TABS!) ===== */
 function bottomNavHtml() {
   const items = [
     { id: 'cal', label: 'Lịch', icon: IC.cal },
-    { id: 'walk', label: 'Đi bộ', icon: IC.walk },
     { id: 'add', label: '', icon: IC.add, cls: 'add' },
     { id: 'body', label: 'Cơ thể', icon: IC.body },
     { id: 'rank', label: 'Xếp hạng', icon: IC.rank },
@@ -1377,9 +1043,6 @@ function render(keepScroll = false) {
   const A = $('#app');
 
   if (!store.isLoggedIn()) {
-    unmountLiveWalkMap();
-    document.body.classList.remove('walk-mode');
-    A.classList.remove('full-bleed');
     A.innerHTML = renderLoginScreen();
     $('#btn-google-login')?.addEventListener('click', () => triggerGoogleLogin());
     return;
@@ -1391,28 +1054,21 @@ function render(keepScroll = false) {
         <img src="./icon-192.png" style="width:46px;height:46px;border-radius:14px">
         <div class="t-muted t-sm">Đang đồng bộ dữ liệu ShareFit...</div>
       </div>
-      <div class="skel-card" style="height:175px"></div>
-      <div class="skel-card" style="height:88px"></div>
-      <div class="skel-card" style="height:220px"></div>
+      <div class="skel-card" style="height:240px"></div>
+      <div class="skel-card" style="height:140px"></div>
     </div>`;
     return;
   }
 
-  const isWalk = S.tab === 'walk';
-  document.body.classList.toggle('walk-mode', isWalk);
-  A.classList.toggle('full-bleed', isWalk);
-  if (!isWalk) unmountLiveWalkMap();
-
   let viewHtml = '';
   if (S.tab === 'cal') viewHtml = renderCalTab();
-  else if (S.tab === 'walk') viewHtml = renderWalkScreenHtml(walkEngine.getSnapshot());
   else if (S.tab === 'add') viewHtml = renderAddTab();
   else if (S.tab === 'body') viewHtml = renderBodyTab();
   else if (S.tab === 'rank') viewHtml = renderRankTab();
   else if (S.tab === 'me') viewHtml = renderProfileTab();
 
   A.innerHTML = viewHtml + bottomNavHtml();
-  if (!keepScroll && !isWalk) window.scrollTo(0, 0);
+  if (!keepScroll) window.scrollTo(0, 0);
 
   document.querySelectorAll('[data-nav]').forEach((b) =>
     b.addEventListener('click', () => {
@@ -1431,51 +1087,10 @@ function render(keepScroll = false) {
     S.sub = 'groups';
     render();
   });
-  $('#btn-open-spot')?.addEventListener('click', () => {
-    hapticLight();
-    openSpotlightModal(store.data, ctx, {
-      onTool: async (id) => {
-        if (id === 'ai') {
-          openAiCoachModal(store.data, store.data.me, userStats(store.data.me), ctx, (cta) => {
-            if (cta === 'walk') {
-              S.tab = 'walk';
-              render();
-            } else if (cta === 'recovery') openRecoveryModal(ctx);
-          });
-        } else if (id === 'heatmap') {
-          const { openHeatmapExplorer } = await import('./features/heatmapExplorer.js');
-          openHeatmapExplorer(store.data, ctx);
-        } else if (id === 'squad') {
-          openSquadHubModal(store.data, ctx, userStats);
-        } else if (id === 'routines') {
-          openRoutinesHelper();
-        } else if (id === 'calc') {
-          const bestW = (store.data.walks || []).filter((w) => w.user_id === store.data.me && +w.distance >= 1).sort((a, b) => (+a.avg_pace || 9999) - (+b.avg_pace || 9999))[0] || null;
-          openFitnessCalcModal('1rm', bestW, ctx);
-        } else if (id === 'recovery') {
-          openRecoveryModal(ctx);
-        } else if (id === 'timer') {
-          openRestTimerModal(ctx);
-        }
-      },
-      onDuel: (uid) => openDuelModal(store.data, uid, ctx, userStats),
-      onWalk: (w) => openWalkSummary(w, ctx),
-      onJumpDate: (dt) => {
-        S.tab = 'cal';
-        S.sub = null;
-        S.sel = dt;
-        S.mon = new Date(dt + 'T00:00');
-        render();
-      },
-    });
-  });
   $('#btn-open-notifs')?.addEventListener('click', () => {
     hapticLight();
     openNotificationsModal(store.data, ctx, (it) => {
-      if (it.type === 'walk') {
-        const w = (store.data.walks || []).find((x) => String(x.id) === String(it.id));
-        if (w) openWalkSummary(w, ctx);
-      } else if (it.type === 'post') {
+      if (it.type === 'post') {
         const p = (store.data.posts || []).find((x) => String(x.id) === String(it.id));
         if (p) {
           S.tab = 'cal';
@@ -1484,10 +1099,6 @@ function render(keepScroll = false) {
           S.cm[p.id] = true;
           render();
         }
-      } else if (it.type === 'challenge') {
-        S.tab = 'rank';
-        S.rk = 'challenges';
-        render();
       }
     });
     render(true);
@@ -1497,23 +1108,12 @@ function render(keepScroll = false) {
     render();
   });
 
-  document.querySelectorAll('[data-open-walk]').forEach((el) =>
-    el.addEventListener('click', () => {
-      const w = (store.data.walks || []).find((x) => String(x.id) === String(el.dataset.openWalk));
-      if (w) openWalkSummary(w, ctx);
-    })
-  );
   document.querySelectorAll('[data-lb-post]').forEach((el) =>
     el.addEventListener('click', () => {
       const p = store.data.posts.find((x) => String(x.id) === String(el.dataset.lbPost));
-      if (p) openLightbox(p, +el.dataset.lbIdx || 0, ctx);
+      if (p) openLightbox(parseImgs(p), +el.dataset.lbIdx || 0, ctx);
     })
   );
-
-  if (isWalk) {
-    mountLiveWalkMap(ctx);
-    return;
-  }
 
   if (S.tab === 'cal') bindCalEvents();
   else if (S.tab === 'add') bindAddEvents();
@@ -1522,189 +1122,11 @@ function render(keepScroll = false) {
   else if (S.tab === 'me') bindProfileEvents();
 }
 
-function openGoalsHelper() {
-  openGoalsModal(
-    store.data.goals,
-    async (payload) => {
-      await store.saveGoals(payload);
-      hapticSuccess();
-      render(true);
-      toast('Đã lưu mục tiêu cá nhân! 🎯');
-    },
-    ctx
-  );
-}
-
-function openRoutinesHelper() {
-  openRoutinesModal(
-    store.data,
-    {
-      onLoadToPost: (name, exList) => {
-        S.draftTitle = name;
-        S.draftWorkout = exList;
-        S.tab = 'add';
-        render();
-        toast(`Đã nạp lịch "${name}" vào bài đăng!`);
-      },
-      onStartLive: (name, exList) => {
-        openLiveGymSessionModal(
-          name,
-          exList,
-          (rName, doneList, mins) => {
-            S.draftTitle = `${rName} (${mins}p)`;
-            S.draftWorkout = doneList;
-            S.tab = 'add';
-            render();
-            toast(`Hoàn thành buổi tập ${mins} phút! Chọn ảnh để đăng bài ngay 💪`);
-          },
-          ctx
-        );
-      },
-      onSaveCustom: S.draftWorkout.length
-        ? async (name) => {
-            await store.saveRoutine(name, S.draftWorkout);
-            hapticSuccess();
-            toast(`Đã lưu mẫu lịch "${name}"!`);
-          }
-        : null,
-      onDeleteCustom: async (id) => {
-        await store.deleteRoutine(id);
-        toast('Đã xoá mẫu lịch tập');
-      },
-    },
-    ctx
-  );
-}
-
 function bindCalEvents() {
   $('#inline-upd-link')?.addEventListener('click', (e) => {
     e.preventDefault();
     if (S.pendingUpdate) openUpdateModal(S.pendingUpdate);
   });
-  $('#hero-rings-tap')?.addEventListener('click', () => {
-    hapticLight();
-    openGoalsHelper();
-  });
-  $('#q-routines')?.addEventListener('click', () => {
-    hapticLight();
-    openRoutinesHelper();
-  });
-  $('#q-timer')?.addEventListener('click', () => {
-    hapticLight();
-    openRestTimerModal(ctx);
-  });
-  $('#q-goals')?.addEventListener('click', () => {
-    hapticLight();
-    openGoalsHelper();
-  });
-  $('#q-badges')?.addEventListener('click', () => {
-    hapticLight();
-    S.tab = 'me';
-    S.sub = 'badges';
-    render();
-  });
-  $('#open-ai-coach')?.addEventListener('click', () => {
-    hapticLight();
-    openAiCoachModal(store.data, store.data.me, userStats(store.data.me), ctx, (cta) => {
-      if (cta === 'walk') {
-        S.tab = 'walk';
-        render();
-      } else if (cta === 'recovery') {
-        openRecoveryModal(ctx);
-      }
-    });
-  });
-  $('#open-squad-setup')?.addEventListener('click', () => {
-    hapticLight();
-    S.tab = 'me';
-    S.sub = 'groups';
-    render();
-  });
-  $('#sq-open-hub')?.addEventListener('click', () => {
-    hapticLight();
-    openSquadHubModal(store.data, ctx, userStats);
-  });
-  $('#sq-invite-btn')?.addEventListener('click', () => {
-    hapticLight();
-    const pulse = computeSquadPulse(store.data, userStats);
-    if (pulse.activeGroup) openGroupInviteModal(pulse.activeGroup, { memberCount: pulse.members.length, totalKm: pulse.teamKm }, ctx);
-  });
-  document.querySelectorAll('[data-sq-mem]').forEach((btn) =>
-    btn.addEventListener('click', () => {
-      hapticLight();
-      const pulse = computeSquadPulse(store.data, userStats);
-      const mem = pulse.members.find((m) => String(m.u.id) === String(btn.dataset.sqMem));
-      if (!mem) return;
-      if (mem.u.id === store.data.me) {
-        openSquadHubModal(store.data, ctx, userStats);
-      } else if (!mem.doneToday) {
-        nudgeFriend(mem, pulse.activeGroup?.name, ctx);
-      } else {
-        openDuelModal(store.data, mem.u.id, ctx, userStats);
-      }
-    })
-  );
-  document.querySelectorAll('[data-clone-post-gym]').forEach((btn) =>
-    btn.addEventListener('click', async () => {
-      hapticMedium();
-      const p = store.data.posts.find((x) => String(x.id) === String(btn.dataset.clonePostGym));
-      if (!p?.workout_json) return;
-      try {
-        const exs = typeof p.workout_json === 'string' ? JSON.parse(p.workout_json) : p.workout_json;
-        if (!Array.isArray(exs) || !exs.length) return;
-        const ownerNm = getUser(p.user_id).name || 'Bạn bè';
-        const rName = (p.title ? p.title.slice(0, 32) : 'Giáo án') + ' (' + ownerNm + ')';
-        await store.saveRoutine(rName, exs);
-        hapticSuccess();
-        toast('📋 Đã lưu giáo án "' + rName + '" vào Lịch Gym của bạn!');
-      } catch (err) {
-        toast('Lỗi lưu giáo án: ' + (err.message || err));
-      }
-    })
-  );
-  $('#btn-open-checkin')?.addEventListener('click', () => {
-    hapticLight();
-    const todayCk = (store.data.checkins || []).find((c) => c.date === store.data.today) || null;
-    openCheckinModal(
-      todayCk,
-      async (payload) => {
-        await store.saveCheckin(payload);
-        hapticSuccess();
-        render(true);
-        toast('Đã lưu check-in thể trạng hôm nay! ⚡');
-      },
-      ctx
-    );
-  });
-
-  const adjustWater = async (delta) => {
-    hapticLight();
-    const wp = computeWeeklyProgress(store.data, store.data.me);
-    const next = Math.max(0, wp.waterMl + delta);
-    try {
-      await store.setWater(next);
-      render(true);
-      if (next >= (wp.goals.daily_water || 2000) && wp.waterMl < (wp.goals.daily_water || 2000)) {
-        launchNeonConfetti(1800);
-        toast('💧 Tuyệt vời! Bạn đã uống đủ nước hôm nay!');
-      }
-    } catch (err) {
-      toast(err.message || 'Lỗi lưu lượng nước');
-    }
-  };
-  document.querySelectorAll('[data-water-add]').forEach((b) =>
-    b.addEventListener('click', () => adjustWater(+b.dataset.waterAdd || 250))
-  );
-  $('#btn-water-custom')?.addEventListener('click', () => {
-    hapticLight();
-    openCustomWaterModal(
-      (ml) => adjustWater(ml),
-      () => render(true),
-      ctx
-    );
-  });
-  $('#btn-water-minus')?.addEventListener('click', () => adjustWater(-250));
-
   $('#open-wrapped-0')?.addEventListener('click', () => openWrapped(store.data, 0, ctx));
   document.querySelectorAll('[data-open-story]').forEach((el) => el.addEventListener('click', () => openStoryViewer(+el.dataset.openStory, ctx)));
   $('#cal-prev')?.addEventListener('click', () => {
@@ -1730,10 +1152,6 @@ function bindCalEvents() {
     S.tab = 'add';
     render();
   });
-  $('#empty-go-walk')?.addEventListener('click', () => {
-    S.tab = 'walk';
-    render();
-  });
   document.querySelectorAll('[data-rx-post]').forEach((b) =>
     b.addEventListener('click', async () => {
       hapticLight();
@@ -1748,12 +1166,6 @@ function bindCalEvents() {
       if (!p) return;
       const imgs = parseImgs(p);
       await sharePostCardPng(p, getUser(p.user_id), userStats(p.user_id).cur, imgs[0], toast);
-    })
-  );
-  document.querySelectorAll('[data-like-post]').forEach((b) =>
-    b.addEventListener('click', async () => {
-      await store.toggleLike(+b.dataset.likePost);
-      render(true);
     })
   );
   document.querySelectorAll('[data-tg-cmt]').forEach((b) =>
@@ -1806,21 +1218,6 @@ function bindAddEvents() {
     S.selectedFiles = [...e.target.files].slice(0, 10);
     render(true);
   });
-  $('#btn-open-routines')?.addEventListener('click', () => {
-    hapticLight();
-    openRoutinesHelper();
-  });
-  $('#btn-open-gym-builder')?.addEventListener('click', () => {
-    hapticLight();
-    openGymBuilderModal(
-      S.draftWorkout,
-      (list) => {
-        S.draftWorkout = list;
-        render(true);
-      },
-      ctx
-    );
-  });
   $('#btn-submit-post')?.addEventListener('click', async (e) => {
     const btn = e.currentTarget;
     const st = $('#post-st');
@@ -1831,32 +1228,19 @@ function bindAddEvents() {
     btn.disabled = true;
     try {
       const d = S.pd === yestVN() ? yestVN() : todayVN();
-      let uploadFiles = S.selectedFiles;
-      if ($('#chk-stamp-photo')?.checked) {
-        st.textContent = '✨ Đang đóng dấu thông số ShareFit lên ảnh...';
-        const stInfo = userStats(store.data.me);
-        const wVal = +$('#pw').value || getMyLatestBody()?.weight || 0;
-        const meName = getUser(store.data.me).name || '';
-        uploadFiles = [];
-        for (const f of S.selectedFiles) {
-          uploadFiles.push(await stampFitnessWatermark(f, { date: d, streak: stInfo.cur + 1, weight: wVal, userName: meName }));
-        }
-      }
       const res = await store.addPost(
         {
           date: d,
-          files: uploadFiles,
+          files: S.selectedFiles,
           title: $('#ti').value,
           note: $('#no').value,
           weight: +$('#pw').value || null,
           height: +$('#ph').value || null,
-          workout_json: S.draftWorkout.length ? JSON.stringify(S.draftWorkout) : null,
+          workout_json: null,
         },
         (msg) => (st.textContent = msg)
       );
       S.selectedFiles = [];
-      S.draftWorkout = [];
-      S.draftTitle = '';
       S.pd = null;
       S.sel = d;
       S.mon = new Date(d + 'T00:00');
@@ -1878,53 +1262,6 @@ function bindBodyEvents() {
   $('#met-b')?.addEventListener('click', () => {
     S.met = 'b';
     render(true);
-  });
-  $('#btn-edit-goals')?.addEventListener('click', () => {
-    hapticLight();
-    openGoalsHelper();
-  });
-  document.querySelectorAll('[data-macro-mode]').forEach((el) =>
-    el.addEventListener('click', () => {
-      hapticLight();
-      S.macroMode = el.dataset.macroMode;
-      render(true);
-    })
-  );
-  $('#btn-add-meas')?.addEventListener('click', () => {
-    hapticLight();
-    const d = store.data;
-    openAddMeasurementModal(
-      (d.measurements || [])[0] || null,
-      getMyLatestBody(),
-      getUser(d.me),
-      async (payload) => {
-        await store.addMeasurement(payload);
-        hapticSuccess();
-        render(true);
-        toast('Đã lưu số đo vòng cơ thể! 📏');
-      },
-      ctx
-    );
-  });
-  $('#btn-body-calc')?.addEventListener('click', () => {
-    hapticLight();
-    const bestW = (store.data.walks || []).filter((w) => w.user_id === store.data.me && +w.distance >= 1).sort((a, b) => (+a.avg_pace || 9999) - (+b.avg_pace || 9999))[0] || null;
-    openFitnessCalcModal('1rm', bestW, ctx);
-  });
-  $('#btn-body-recov')?.addEventListener('click', () => {
-    hapticLight();
-    openRecoveryModal(ctx);
-  });
-  $('#btn-body-ai')?.addEventListener('click', () => {
-    hapticLight();
-    openAiCoachModal(store.data, store.data.me, userStats(store.data.me), ctx, (cta) => {
-      if (cta === 'walk') {
-        S.tab = 'walk';
-        render();
-      } else if (cta === 'recovery') {
-        openRecoveryModal(ctx);
-      }
-    });
   });
   document.querySelectorAll('[data-bhr]').forEach((b) =>
     b.addEventListener('click', () => {
@@ -1952,60 +1289,9 @@ function bindRankEvents() {
       render(true);
     })
   );
-  document.querySelectorAll('[data-duel-uid]').forEach((el) =>
-    el.addEventListener('click', () => {
-      hapticLight();
-      openDuelModal(store.data, el.dataset.duelUid, ctx, userStats);
-    })
-  );
-  $('#rkw-dist')?.addEventListener('click', () => {
-    S.rkWalkMode = 'dist';
-    render(true);
-  });
-  $('#rkw-dur')?.addEventListener('click', () => {
-    S.rkWalkMode = 'dur';
-    render(true);
-  });
-  $('#ch-go-groups')?.addEventListener('click', () => {
-    S.tab = 'me';
-    S.sub = 'groups';
-    render();
-  });
-  $('#btn-new-challenge')?.addEventListener('click', () => {
-    hapticLight();
-    openCreateChallengeModal(
-      store.data.activeGroupId,
-      async (payload) => {
-        await store.createChallenge(payload);
-        hapticSuccess();
-        render(true);
-        toast('Đã tạo thử thách nhóm mới! 🏁');
-      },
-      ctx
-    );
-  });
-  document.querySelectorAll('[data-del-ch]').forEach((b) =>
-    b.addEventListener('click', async () => {
-      if (!confirm('Xoá thử thách này?')) return;
-      await store.deleteChallenge(+b.dataset.delCh);
-      render(true);
-      toast('Đã xoá thử thách');
-    })
-  );
 }
 
 function bindProfileEvents() {
-  if (S.sub === 'badges') {
-    const badges = computeBadges(store.data, store.data.me, userStats(store.data.me));
-    document.querySelectorAll('[data-badge-id]').forEach((el) =>
-      el.addEventListener('click', () => {
-        hapticLight();
-        const b = badges.find((x) => x.id === el.dataset.badgeId);
-        if (b) openBadgeDetailModal(b, ctx);
-      })
-    );
-    return;
-  }
   if (S.sub === 'album') {
     $('#btn-open-ba')?.addEventListener('click', () => {
       hapticLight();
@@ -2018,60 +1304,38 @@ function bindProfileEvents() {
         S.albumQuery = inp.value;
         const pos = inp.selectionStart;
         render(true);
-        const n = $('#album-search');
-        if (n) {
-          n.focus();
-          try { n.setSelectionRange(pos, pos); } catch (e) {}
+        const inp2 = $('#album-search');
+        if (inp2) {
+          inp2.focus();
+          inp2.setSelectionRange(pos, pos);
         }
       });
     }
     return;
   }
-  if (S.sub === 'walkhist') {
-    $('#btn-walk-race-pred')?.addEventListener('click', () => {
-      hapticLight();
-      const bestW = (store.data.walks || []).filter((w) => w.user_id === store.data.me && +w.distance >= 1).sort((a, b) => (+a.avg_pace || 9999) - (+b.avg_pace || 9999))[0] || null;
-      openFitnessCalcModal('race', bestW, ctx);
-    });
-    document.querySelectorAll('[data-wf]').forEach((b) =>
-      b.addEventListener('click', () => {
-        hapticLight();
-        S.walkFilter = b.dataset.wf;
-        render(true);
-      })
-    );
-    const inp = $('#walk-search');
-    if (inp) {
-      inp.addEventListener('input', () => {
-        S.walkQuery = inp.value;
-        const pos = inp.selectionStart;
-        render(true);
-        const n = $('#walk-search');
-        if (n) {
-          n.focus();
-          try { n.setSelectionRange(pos, pos); } catch (e) {}
-        }
-      });
-    }
-    return;
-  }
+
   if (S.sub === 'wlist') {
     document.querySelectorAll('[data-open-wrapped]').forEach((el) => el.addEventListener('click', () => openWrapped(store.data, +el.dataset.openWrapped, ctx)));
     return;
   }
+
   if (S.sub === 'groups') {
     $('#btn-create-grp')?.addEventListener('click', async () => {
+      const name = $('#grp-new-name').value.trim();
+      if (!name) return toast('Nhập tên nhóm trước nhé');
       try {
-        const g = await store.createGroup($('#grp-new-name').value);
+        const g = await store.createGroup(name);
         render(true);
-        toast(`Đã tạo nhóm! Mã mời: ${g.code}`);
+        alert(`Tạo nhóm "${g.name}" thành công!\n\nMã mời nhóm: ${g.code}\nGửi mã này cho bạn bè để cùng xem lịch tập & tiến trình của nhau.`);
       } catch (e) {
         alert(e.message || e);
       }
     });
     $('#btn-join-grp')?.addEventListener('click', async () => {
+      const code = $('#grp-join-code').value.trim().toUpperCase();
+      if (!code) return toast('Nhập mã nhóm 6 ký tự');
       try {
-        const g = await store.joinGroup($('#grp-join-code').value);
+        const g = await store.joinGroup(code);
         render(true);
         toast(`Đã tham gia nhóm "${g.name}"!`);
       } catch (e) {
@@ -2090,21 +1354,7 @@ function bindProfileEvents() {
       b.addEventListener('click', () => {
         hapticLight();
         const grp = (store.data.groups || []).find((g) => String(g.id) === String(b.dataset.qrGrp));
-        if (grp) {
-          const pulse = computeSquadPulse(store.data, userStats);
-          openGroupInviteModal(grp, { memberCount: grp.member_count || pulse.members.length, totalKm: pulse.teamKm }, ctx);
-        }
-      })
-    );
-    document.querySelectorAll('[data-open-sqhub]').forEach((b) =>
-      b.addEventListener('click', async () => {
-        hapticLight();
-        const gid = +b.dataset.openSqhub;
-        if (store.data.activeGroupId !== gid) {
-          await store.switchGroup(gid);
-          render(true);
-        }
-        openSquadHubModal(store.data, ctx, userStats);
+        if (grp) openGroupInviteModal(grp, { memberCount: grp.member_count || 1 }, ctx);
       })
     );
     document.querySelectorAll('[data-copy-code]').forEach((b) =>
@@ -2132,43 +1382,13 @@ function bindProfileEvents() {
     S.sub = 'groups';
     render();
   });
-  $('#go-badges')?.addEventListener('click', () => {
-    hapticLight();
-    S.sub = 'badges';
+  $('#go-album')?.addEventListener('click', () => {
+    S.sub = 'album';
     render();
   });
-  $('#go-goals')?.addEventListener('click', () => {
-    hapticLight();
-    openGoalsHelper();
-  });
-  $('#go-calc')?.addEventListener('click', () => {
-    hapticLight();
-    const bestW = (store.data.walks || []).filter((w) => w.user_id === store.data.me && +w.distance >= 1).sort((a, b) => (+a.avg_pace || 9999) - (+b.avg_pace || 9999))[0] || null;
-    openFitnessCalcModal('1rm', bestW, ctx);
-  });
-  $('#go-recov')?.addEventListener('click', () => {
-    hapticLight();
-    openRecoveryModal(ctx);
-  });
-  $('#btn-export-csv')?.addEventListener('click', () => {
-    hapticLight();
-    const d = store.data;
-    const rows = ['Loai,Ngay,ChiTiet,GiaTri1,GiaTri2,GiaTri3'];
-    for (const w of (d.walks || []).filter((x) => x.user_id === d.me)) {
-      rows.push(`GPS,${w.date},${w.activity || 'Walk'},${w.distance || 0}km,${w.steps || 0}buoc,${w.calories || 0}kcal`);
-    }
-    for (const l of (d.logs || []).filter((x) => x.user_id === d.me)) {
-      rows.push(`CoThe,${l.date},CanNang,${l.weight}kg,${l.height}cm,`);
-    }
-    const blob = new Blob(['\uFEFF' + rows.join('\n')], { type: 'text/csv;charset=utf-8' });
-    const a = document.createElement('a');
-    a.href = URL.createObjectURL(blob);
-    a.download = `sharefit-export-${d.today || 'data'}.csv`;
-    document.body.appendChild(a);
-    a.click();
-    a.remove();
-    setTimeout(() => URL.revokeObjectURL(a.href), 4000);
-    toast('Đã xuất bảng dữ liệu Excel (.CSV)! 📥');
+  $('#go-wlist')?.addEventListener('click', () => {
+    S.sub = 'wlist';
+    render();
   });
   $('#btn-toggle-oled')?.addEventListener('click', () => {
     hapticLight();
@@ -2177,26 +1397,6 @@ function bindProfileEvents() {
     applyThemeMode();
     render(true);
     toast(S.oledMode ? 'Đã bật nền đen thuần OLED 🌙' : 'Đã về nền Đen Xám Neon');
-  });
-  $('#btn-share-pr-poster')?.addEventListener('click', () => {
-    sharePrTrophyPoster(getUser(store.data.me), store.data, store.data.me, userStats(store.data.me), ctx);
-  });
-  $('#go-walkhist')?.addEventListener('click', () => {
-    S.sub = 'walkhist';
-    render();
-  });
-  $('#go-heatmap')?.addEventListener('click', async () => {
-    hapticLight();
-    const { openHeatmapExplorer } = await import('./features/heatmapExplorer.js');
-    openHeatmapExplorer(store.data, ctx);
-  });
-  $('#go-album')?.addEventListener('click', () => {
-    S.sub = 'album';
-    render();
-  });
-  $('#go-wlist')?.addEventListener('click', () => {
-    S.sub = 'wlist';
-    render();
   });
 
   $('#av-file')?.addEventListener('change', async (e) => {
@@ -2230,7 +1430,7 @@ function bindProfileEvents() {
     try {
       const r = await store.restoreFromDriveSnapshot();
       render(true);
-      alert(`Khôi phục từ Drive xong!\n• +${r.added || 0} bài đăng\n• +${r.walks || 0} buổi đi bộ\n• +${r.logs || 0} mốc cân nặng`);
+      alert(`Khôi phục từ Drive xong!\n• +${r.added || 0} bài đăng\n• +${r.logs || 0} mốc cân nặng`);
     } catch (err) {
       if (!handleDriveError(err)) alert('Không khôi phục được: ' + (err.message || err));
     }
@@ -2282,7 +1482,7 @@ function bindProfileEvents() {
   });
 
   $('#btn-del-acc')?.addEventListener('click', async () => {
-    if (!confirm('Xoá tài khoản vĩnh viễn? Toàn bộ bài đăng, ảnh trên Google Drive, buổi đi bộ và dữ liệu cân nặng sẽ bị xoá.')) return;
+    if (!confirm('Xoá tài khoản vĩnh viễn? Toàn bộ bài đăng, ảnh trên Google Drive và dữ liệu cân nặng sẽ bị xoá.')) return;
     try {
       await store.deleteAccount();
       S.tab = 'cal';
@@ -2298,30 +1498,24 @@ function bindProfileEvents() {
 async function triggerGoogleLogin() {
   const syncUrl = getSyncUrl();
   if (!syncUrl) {
-    alert('Chưa cấu hình máy chủ đăng nhập ShareFit Sync.');
+    alert('Chưa cấu hình máy chủ ShareFit Sync.');
     return;
   }
-  const url = `${syncUrl}/auth/mobile?mode=login`;
+  const authUrl = `${syncUrl}/auth/mobile?mode=login&t=${Date.now()}`;
   if (Capacitor.isNativePlatform()) {
-    await Browser.open({ url, presentationStyle: 'popover' });
+    await Browser.open({ url: authUrl });
   } else {
-    window.open(url, '_blank');
+    window.open(authUrl, '_blank');
   }
 }
 
 /* ===== BOOTSTRAP ===== */
 async function bootstrap() {
   if (Capacitor.isNativePlatform()) {
-    try {
-      await StatusBar.setStyle({ style: Style.Dark });
-      await StatusBar.setBackgroundColor({ color: '#080c14' });
-    } catch (e) {}
+    StatusBar.setBackgroundColor({ color: S.oledMode ? '#000000' : '#080c14' }).catch(() => {});
 
     CapApp.addListener('backButton', () => {
-      if (overlayStack.length) {
-        backOverlay();
-        return;
-      }
+      if (backOverlay()) return;
       if (S.sub) {
         S.sub = null;
         render();
@@ -2335,38 +1529,8 @@ async function bootstrap() {
       CapApp.exitApp();
     });
 
-    CapApp.addListener('appStateChange', async ({ isActive }) => {
-      if (!store.isLoggedIn()) return;
-      if (isActive) {
-        const res = await walkEngine.syncFromNative();
-        if (res.openWalkRequested) {
-          S.tab = 'walk';
-          S.sub = null;
-          render();
-        } else if (!res.active) {
-          // App returned to foreground without active workout -> warm live GPS + compass immediately!
-          walkEngine.startPreviewGps(getMyLatestBody()?.height);
-        }
-      } else {
-        // App went to background: pause preview GPS ONLY if no active workout is recording!
-        if (walkEngine.status === 'idle') {
-          walkEngine.stopPreviewGps();
-        }
-      }
-    });
-
-    WalkTrackerNative.addListener('openWalkTab', async () => {
-      await walkEngine.syncFromNative();
-      if (store.isLoggedIn()) {
-        S.tab = 'walk';
-        S.sub = null;
-        render();
-      }
-    }).catch(() => {});
-
     CapApp.addListener('appUrlOpen', async ({ url }) => {
       if (!url) return;
-      // 1-Tap Deep Link: sharefit://join/<CODE>
       if (url.startsWith('sharefit://join/')) {
         const code = url.slice('sharefit://join/'.length).split(/[?#]/)[0].trim().toUpperCase();
         if (code && store.isLoggedIn()) {
@@ -2421,7 +1585,7 @@ async function bootstrap() {
     const demoSvg =
       'data:image/svg+xml;utf8,' +
       encodeURIComponent(
-        `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 520"><defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="#0f2847"/><stop offset="100%" stop-color="#1d4ed8"/></linearGradient></defs><rect width="800" height="520" fill="url(#g)"/><circle cx="640" cy="120" r="140" fill="#38bdf8" fill-opacity="0.16"/><text x="400" y="215" text-anchor="middle" fill="#38bdf8" font-family="sans-serif" font-size="26" font-weight="800">SHAREFIT WORKOUT</text><text x="400" y="280" text-anchor="middle" fill="#ffffff" font-family="sans-serif" font-size="44" font-weight="900">Push Day · 67.2 kg</text><text x="400" y="332" text-anchor="middle" fill="#cbd5e1" font-family="sans-serif" font-size="22">3 bài tập · 2.940 kg Volume</text></svg>`
+        `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 520"><defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="#0f2847"/><stop offset="100%" stop-color="#1d4ed8"/></linearGradient></defs><rect width="800" height="520" fill="url(#g)"/><circle cx="640" cy="120" r="140" fill="#38bdf8" fill-opacity="0.16"/><text x="400" y="215" text-anchor="middle" fill="#38bdf8" font-family="sans-serif" font-size="26" font-weight="800">SHAREFIT</text><text x="400" y="280" text-anchor="middle" fill="#ffffff" font-family="sans-serif" font-size="44" font-weight="900">Buổi tập hôm nay · 67.2 kg</text></svg>`
       );
     store.token = 'dev_qa';
     store.data = {
@@ -2429,7 +1593,7 @@ async function bootstrap() {
       activeGroupId: 1,
       today: td,
       now: Date.now(),
-      groups: [{ id: 1, code: 'SF8K2M', name: 'Hội chạy bộ sáng', member_count: 2 }],
+      groups: [{ id: 1, code: 'SF8K2M', name: 'Nhóm tập luyện', member_count: 2 }],
       users: [
         { id: 'u1', name: 'Tombin20', avatar: '', gender: 'Nam' },
         { id: 'u2', name: 'Minh Anh', avatar: '', gender: 'Nữ' },
@@ -2443,196 +1607,49 @@ async function bootstrap() {
           imgs: JSON.stringify([demoSvg]),
           weight: 67.2,
           height: 172,
-          title: 'Buổi đẩy ngực & vai cực cháy',
-          note: 'Lên tạ mới 60kg Bench Press khá mượt!',
-          workout_json: JSON.stringify([
-            { name: 'Đẩy ngực ngang (Bench Press)', sets: 4, reps: 8, kg: 60 },
-            { name: 'Đẩy vai tạ đơn', sets: 3, reps: 10, kg: 16 },
-            { name: 'Ép ngực cáp (Cable Fly)', sets: 3, reps: 12, kg: 15 },
-          ]),
+          title: 'Buổi tập chiều nay',
+          note: 'Cảm giác rất tốt, giữ đều chuỗi!',
           created: Date.now() - 1800000,
-        },
-        {
-          id: 100,
-          user_id: 'u1',
-          date: '2026-12-18',
-          img: demoSvg,
-          imgs: JSON.stringify([demoSvg]),
-          weight: 68.5,
-          height: 172,
-          title: 'Khởi động tháng 12 · Squat & Lưng',
-          note: 'Bắt đầu chu kỳ siết mỡ mới!',
-          workout_json: JSON.stringify([
-            { name: 'Squat tạ đòn', sets: 4, reps: 8, kg: 70 },
-            { name: 'Kéo xô rộng tay (Lat Pulldown)', sets: 3, reps: 10, kg: 50 },
-          ]),
-          created: Date.now() - 8 * 86400000,
         },
         {
           id: 102,
           user_id: 'u2',
-          date: yd,
+          date: td,
           img: demoSvg,
           imgs: JSON.stringify([demoSvg]),
           weight: 54.0,
-          height: 163,
-          title: 'Cardio nhẹ buổi sáng',
-          note: 'Giữ chuỗi 5 ngày liên tiếp!',
-          workout_json: null,
+          height: 162,
+          title: 'Tập nhẹ cuối ngày',
+          note: 'Cùng nhau duy trì lịch tập nhé!',
+          created: Date.now() - 900000,
+        },
+        {
+          id: 103,
+          user_id: 'u1',
+          date: yd,
+          img: demoSvg,
+          imgs: JSON.stringify([demoSvg]),
+          weight: 67.5,
+          height: 172,
+          title: 'Tập buổi tối',
+          note: '',
           created: Date.now() - 86400000,
         },
       ],
-      walks: [
-        {
-          id: 10,
-          user_id: 'u1',
-          date: td,
-          activity: 'Walk',
-          started: Date.now() - 3600000,
-          duration: 2140,
-          distance: 3.45,
-          steps: 4620,
-          calories: 215,
-          elev_gain: 18,
-          avg_pace: 620,
-          route: JSON.stringify([
-            [21.0285, 105.8542],
-            [21.0298, 105.8551],
-            [21.031, 105.856],
-            [21.0322, 105.8545],
-            [21.033, 105.852],
-            [21.0312, 105.8515],
-            [21.0292, 105.853],
-          ]),
-          splits: JSON.stringify([
-            { km: 1, pace: 605, duration: 605 },
-            { km: 2, pace: 582, duration: 582 },
-            { km: 3, pace: 645, duration: 645 },
-          ]),
-          elev_profile: JSON.stringify([
-            { km: 0, alt: 12, spd: 5.2 },
-            { km: 0.5, alt: 16, spd: 5.8 },
-            { km: 1.0, alt: 22, spd: 6.0 },
-            { km: 1.5, alt: 19, spd: 6.1 },
-            { km: 2.0, alt: 28, spd: 6.2 },
-            { km: 2.5, alt: 24, spd: 5.6 },
-            { km: 3.0, alt: 30, spd: 5.4 },
-            { km: 3.45, alt: 26, spd: 5.5 },
-          ]),
-          note: 'Đi bộ quanh Hồ Gươm chiều mát',
-          created: Date.now() - 1200000,
-        },
-        {
-          id: 11,
-          user_id: 'u2',
-          date: yd,
-          activity: 'Run',
-          started: Date.now() - 90000000,
-          duration: 1820,
-          distance: 5.12,
-          steps: 6450,
-          calories: 360,
-          elev_gain: 24,
-          avg_pace: 355,
-          route: JSON.stringify([
-            [21.0245, 105.8412],
-            [21.0275, 105.8435],
-            [21.0295, 105.8418],
-          ]),
-          splits: JSON.stringify([
-            { km: 1, pace: 350, duration: 350 },
-            { km: 2, pace: 342, duration: 342 },
-            { km: 3, pace: 360, duration: 360 },
-            { km: 4, pace: 358, duration: 358 },
-            { km: 5, pace: 348, duration: 348 },
-          ]),
-          elev_profile: JSON.stringify([
-            { km: 0, alt: 10, spd: 9.8 },
-            { km: 2.5, alt: 24, spd: 10.2 },
-            { km: 5.12, alt: 18, spd: 10.0 },
-          ]),
-          note: '',
-          created: Date.now() - 88000000,
-        },
-      ],
+      walks: [],
       logs: [
-        { user_id: 'u1', date: '2026-12-18', weight: 68.5, height: 172 },
-        { user_id: 'u1', date: '2026-12-22', weight: 67.9, height: 172 },
         { user_id: 'u1', date: td, weight: 67.2, height: 172 },
-      ],
-      goals: { weekly_days: 5, weekly_km: 15, daily_steps: 8000, daily_water: 2000, target_weight: 64.5, age: 24, activity_lvl: 1.55 },
-      water_logs: [{ date: td, ml: 1250 }],
-      reactions: [
-        { target_type: 'post', target_id: 101, user_id: 'u2', emoji: '🔥', created: Date.now() - 900000 },
-        { target_type: 'post', target_id: 101, user_id: 'u2', emoji: '💪', created: Date.now() - 800000 },
-        { target_type: 'walk', target_id: 10, user_id: 'u2', emoji: '👏', created: Date.now() - 600000 },
-      ],
-      challenges: [
-        {
-          id: 501,
-          group_id: 1,
-          creator_id: 'u1',
-          title: 'Đua đi bộ 15km tuần cuối năm',
-          metric: 'km',
-          target: 15,
-          start_date: '2026-12-20',
-          end_date: '2026-12-31',
-          created: Date.now() - 7200000,
-        },
+        { user_id: 'u1', date: yd, weight: 67.5, height: 172 },
+        { user_id: 'u2', date: td, weight: 54.0, height: 162 },
       ],
       likes: [],
-      comments: [{ id: 1, post_id: 101, user_id: 'u2', text: 'Tạ lên đều quá bạn ơi! 🔥', created: Date.now() - 500000 }],
-      walk_likes: [],
-      walk_comments: [{ id: 1, walk_id: 10, user_id: 'u2', text: 'Pace đi bộ đẹp ghê!', created: Date.now() - 400000 }],
-      routines: [
-        {
-          id: 901,
-          name: 'Lịch tập tối ưa thích',
-          exercises: JSON.stringify([
-            { name: 'Đẩy ngực ngang (Bench Press)', sets: 4, reps: 8, kg: 60 },
-            { name: 'Kéo xô rộng tay (Lat Pulldown)', sets: 3, reps: 10, kg: 45 },
-          ]),
-          created: Date.now() - 100000,
-        },
-      ],
-      measurements: [
-        { id: 2, date: td, waist: 77.5, neck: 37.5, chest: 96, hips: 93, arms: 34.5, thighs: 55.5, body_fat: 14.2, created: Date.now() },
-        { id: 1, date: '2026-12-10', waist: 79.0, neck: 37.5, chest: 95, hips: 93.5, arms: 34.0, thighs: 55.0, body_fat: 15.6, created: Date.now() - 16 * 86400000 },
-      ],
-      checkins: [{ date: td, sleep_h: 7.5, energy: 4, soreness: 1, note: '' }],
+      comments: [{ id: 1, post_id: 101, user_id: 'u2', text: 'Chăm chỉ quá bạn ơi! 🔥', created: Date.now() - 500000 }],
+      reactions: [{ target_type: 'post', target_id: 101, user_id: 'u2', emoji: '🔥', created: Date.now() - 300000 }],
       hidden_new_items: 0,
     };
-    // DEV-only in-memory API handler so QA clicks work without hitting production server
     store.pull = async () => store.data;
     store.api = async (path, opts = {}) => {
       const b = opts.body || {};
-      if (path === 'goals' && opts.method === 'PUT') {
-        store.data.goals = { ...store.data.goals, ...b };
-        return { ok: true };
-      }
-      if (path === 'water' && opts.method === 'POST') return { ok: true };
-      if (path === 'walks' && opts.method === 'POST') {
-        const nid = Date.now();
-        store.data.walks.unshift({ id: nid, user_id: 'u1', ...b, created: Date.now() });
-        return { ok: true, id: nid };
-      }
-      if (path === 'checkin' && opts.method === 'POST') {
-        store.data.checkins = [{ date: td, ...b }, ...(store.data.checkins || []).filter((c) => c.date !== td)];
-        return { ok: true };
-      }
-      if (path === 'measurements' && opts.method === 'POST') {
-        store.data.measurements.unshift({ id: Date.now(), date: td, ...b, created: Date.now() });
-        return { ok: true };
-      }
-      if (path === 'routines' && opts.method === 'POST') {
-        store.data.routines.unshift({ id: Date.now(), name: b.name, exercises: JSON.stringify(b.exercises || []), created: Date.now() });
-        return { ok: true };
-      }
-      if (path.startsWith('routines/') && opts.method === 'DELETE') {
-        const rid = +path.split('/')[1];
-        store.data.routines = store.data.routines.filter((r) => r.id !== rid);
-        return { ok: true };
-      }
       if (path === 'react' && opts.method === 'POST') {
         const idx = store.data.reactions.findIndex(
           (r) => r.target_type === b.target_type && r.target_id === b.target_id && r.user_id === 'u1' && r.emoji === b.emoji
@@ -2641,54 +1658,9 @@ async function bootstrap() {
         else store.data.reactions.push({ ...b, user_id: 'u1', created: Date.now() });
         return { ok: true };
       }
-      if (path === 'challenges' && opts.method === 'POST') {
-        store.data.challenges.unshift({
-          id: Date.now(),
-          group_id: b.group_id,
-          creator_id: 'u1',
-          title: b.title,
-          metric: b.metric,
-          target: b.target,
-          start_date: td,
-          end_date: wkD(Date.parse(td) + (b.duration_days || 7) * WKD),
-          created: Date.now(),
-        });
-        return { ok: true };
-      }
-      if (path.startsWith('challenges/') && opts.method === 'DELETE') {
-        const cid = +path.split('/')[1];
-        store.data.challenges = store.data.challenges.filter((c) => c.id !== cid);
-        return { ok: true };
-      }
       return { ok: true };
     };
     S.sel = td;
-    if (new URLSearchParams(location.search).get('__qa_sim') === '1') {
-      // Simulate immediate live GPS preview lock upon entering app (before pressing START WORKOUT!)
-      walkEngine.currentPos = { lat: 21.0355, lng: 105.7645, alt: 12, accuracy: 8, ts: Date.now(), cached: false };
-      walkEngine.accuracy = 8;
-      let simStarted = false;
-      walkEngine.subscribe((s) => {
-        if (s.status === 'running' && !simStarted) {
-          simStarted = true;
-          const base = Date.now();
-          let lat = 21.0355;
-          let lng = 105.7645;
-          walkEngine.onPoint({ lat, lng, accuracy: 6, speed: 0, ts: base });
-          // 12 individual 0.72m PDR footsteps: 5 straight North -> 4 subtle weave (right/left) -> 3 straight North
-          const headings = [0, 0, 0, 0, 0, 35, 35, 325, 325, 0, 0, 0];
-          headings.forEach((deg, i) => {
-            setTimeout(() => {
-              const rad = (deg * Math.PI) / 180;
-              lat += (0.72 * Math.cos(rad)) / 111320;
-              lng += (0.72 * Math.sin(rad)) / (111320 * Math.cos((lat * Math.PI) / 180));
-              walkEngine.emitHeading(deg);
-              walkEngine.onPoint({ lat, lng, accuracy: 5, speed: 1.3, bearing: deg, provider: 'pdr_fused', ts: base + (i + 1) * 550 });
-            }, (i + 1) * 200);
-          });
-        }
-      });
-    }
     render();
     return;
   }
@@ -2705,7 +1677,7 @@ async function bootstrap() {
     window.addEventListener(
       'touchstart',
       (e) => {
-        if (window.scrollY <= 0 && S.tab !== 'walk' && !overlayStack.length && store.isLoggedIn()) {
+        if (window.scrollY <= 0 && !overlayStack.length && store.isLoggedIn()) {
           ptrStartY = e.touches[0].clientY;
           ptrActive = true;
         }
@@ -2750,8 +1722,6 @@ async function bootstrap() {
   })();
 
   if (store.isLoggedIn()) {
-    // Immediately warm GPS on app open (in parallel with sync!) so your blue dot is already locked before opening Walk tab!
-    walkEngine.startPreviewGps();
     S.loading = true;
     render();
     try {
@@ -2761,13 +1731,6 @@ async function bootstrap() {
       toast(e.message || 'Không kết nối được máy chủ');
     }
     S.loading = false;
-    const nat = await walkEngine.syncFromNative();
-    if (nat.openWalkRequested || nat.active) {
-      S.tab = 'walk';
-      S.sub = null;
-    } else {
-      walkEngine.startPreviewGps(getMyLatestBody()?.height);
-    }
   }
   render();
 
